@@ -13,6 +13,18 @@ from manager_bridge import ManagerHandler
 
 
 class PortablePanelTest(unittest.TestCase):
+    def test_logo_only_available_to_authenticated_sessions(self):
+        server=ThreadingHTTPServer(('127.0.0.1',0),ManagerHandler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+            conn.request('GET','/logo.png'); response=conn.getresponse(); response.read(); self.assertNotEqual(response.status,200)
+            with patch.object(ManagerHandler,'guard',return_value=True):
+                conn.request('GET','/logo.png'); response=conn.getresponse(); data=response.read()
+                self.assertEqual(response.status,200); self.assertEqual(response.getheader('Content-Type'),'image/png'); self.assertTrue(data.startswith(b'\x89PNG\r\n\x1a\n'))
+            conn.close()
+        finally:server.shutdown();server.server_close();thread.join()
+
     def test_only_private_or_loopback_addresses_are_allowed(self):
         for address in ('10.61.17.1','172.16.17.1','192.168.42.1'):
             self.assertEqual(dashboard.validate_bind(address,address),address)

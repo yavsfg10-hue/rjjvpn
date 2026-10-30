@@ -249,6 +249,8 @@ class Handler(legacy.Handler):
         if path in ('/brand', '/login'):
             return super().do_GET()
         if not self.guard(): return
+        if path == '/logo.png':
+            return self.send_page((BASE / 'logo.png').read_bytes(), content_type='image/png')
         if path == '/api/status':
             try:
                 data=snapshot()

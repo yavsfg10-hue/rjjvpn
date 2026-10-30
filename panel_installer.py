@@ -12,7 +12,7 @@ SOURCE=BASE/'portable-panel'
 ROOT='/root/rjjvpn-dashboard'
 APP=ROOT+'/app'
 FILES=('dashboard.py','dashboard.html','dashboard.js','manager_bridge.py','staff_store.py',
-       'mfa_store.py','totp.py','vpn-web.py','upstream_manager.py','fi_metrics.py','rjjvpn-bg.webp')
+       'mfa_store.py','totp.py','vpn-web.py','upstream_manager.py','fi_metrics.py','rjjvpn-bg.webp','logo.png')
 
 
 def panel_settings(address):
