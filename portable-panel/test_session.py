@@ -52,6 +52,19 @@ class SessionTest(unittest.TestCase):
                 conn.close()
         finally: server.shutdown();server.server_close();thread.join()
 
+    def test_logout_revokes_only_current_session_and_requires_csrf(self):
+        server=ThreadingHTTPServer(('127.0.0.1',0),ManagerHandler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            with patch.object(dashboard.legacy,'PORT',server.server_port):
+                token=dashboard.session_create(); other=dashboard.session_create()
+                headers={'Cookie':'rjjvpn='+token,'Origin':f'http://127.0.0.1:{server.server_port}','Content-Type':'application/x-www-form-urlencoded'}
+                conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+                conn.request('POST','/api/logout',urlencode({'csrf':'bad'}),headers);resp=conn.getresponse();resp.read();self.assertEqual(resp.status,403);self.assertTrue(dashboard.session_valid(token))
+                conn.request('POST','/api/logout',urlencode({'csrf':dashboard.legacy.CSRF}),headers);resp=conn.getresponse();resp.read();self.assertEqual(resp.status,303);self.assertEqual(resp.getheader('Location'),'/login');self.assertIn('Max-Age=0',resp.getheader('Set-Cookie'))
+                self.assertFalse(dashboard.session_valid(token));self.assertTrue(dashboard.session_valid(other));conn.close()
+        finally:server.shutdown();server.server_close();thread.join()
+
     def test_session_tokens_are_distinct(self):
         self.assertNotEqual(dashboard.session_create(),dashboard.session_create())
 

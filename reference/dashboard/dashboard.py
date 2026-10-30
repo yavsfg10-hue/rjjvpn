@@ -44,6 +44,10 @@ def session_create():
         SESSIONS[token] = (now, now, legacy.SESSION_KEY)
     return token
 
+def session_revoke(token):
+    with SESSION_LOCK:
+        SESSIONS.pop(token, None)
+
 def session_valid(token, touch=False):
     if not isinstance(token, str) or len(token) > 128:
         return False
@@ -376,6 +380,24 @@ class Handler(legacy.Handler):
             self.send_response(303)
             self.send_header('Location', '/')
             self.send_header('Set-Cookie', f'rjjvpn={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        if urlsplit(self.path).path == '/api/logout':
+            if not self.guard(): return
+            if not self.valid_origin(): return self.send_page('Недопустимый источник', 403)
+            if self.headers.get('Content-Type', '').split(';', 1)[0] != 'application/x-www-form-urlencoded': return self.send_page('Неверный формат', 415)
+            try:
+                size = int(self.headers.get('Content-Length', '-1'))
+                if not 0 <= size <= 256: raise ValueError()
+                form = parse_qs(self.rfile.read(size).decode('utf-8'), keep_blank_values=True)
+            except (ValueError, UnicodeDecodeError): return self.send_page('Неверные данные', 400)
+            if not hmac.compare_digest(form.get('csrf', [''])[0], legacy.CSRF): return self.send_page('Неверный CSRF', 403)
+            session_revoke(self.session_token())
+            self.send_response(303)
+            self.send_header('Location', '/login')
+            self.send_header('Set-Cookie', 'rjjvpn=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', '0')
             self.end_headers()

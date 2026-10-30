@@ -17,6 +17,20 @@ async function noteActivity(event){
 }
 for(const eventName of ['pointerdown','keydown','scroll','touchstart']) document.addEventListener(eventName,noteActivity,{passive:true});
 
+const logoutButton=document.createElement('button');logoutButton.type='button';logoutButton.textContent='Выйти';logoutButton.setAttribute('aria-label','Выйти из панели');
+logoutButton.addEventListener('click',async()=>{
+  logoutButton.disabled=true;
+  try{
+    const response=await fetch('/api/csrf',{cache:'no-store'});
+    if(response.redirected){location.assign('/login');return}
+    if(!response.ok)throw Error();
+    const {csrf}=await response.json();
+    const result=await fetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf})});
+    if(!result.ok&&!result.redirected)throw Error();
+    location.assign('/login');
+  }catch(error){logoutButton.disabled=false;document.getElementById('error').textContent='Не удалось выйти. Проверьте соединение и повторите.'}
+});
+document.querySelector('header').append(logoutButton);
 let deletionAvailable=false;
 const onlineCounter=document.getElementById('active');
 const onlineLabel=onlineCounter.parentElement.querySelector('.label');
