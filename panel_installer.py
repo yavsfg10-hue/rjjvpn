@@ -12,7 +12,7 @@ SOURCE=BASE/'portable-panel'
 ROOT='/root/rjjvpn-dashboard'
 APP=ROOT+'/app'
 FILES=('dashboard.py','dashboard.html','dashboard.js','manager_bridge.py','staff_store.py',
-       'mfa_store.py','totp.py','vpn-web.py','upstream_manager.py','rjjvpn-bg.webp')
+       'mfa_store.py','totp.py','vpn-web.py','upstream_manager.py','fi_metrics.py','rjjvpn-bg.webp')
 
 
 def panel_settings(address):
@@ -23,8 +23,9 @@ def panel_settings(address):
     return str(interface.ip),str(interface.network)
 
 
-def render_unit(address, enable_create=False):
+def render_unit(address, enable_create=False, metrics_host=None):
     ip,network=panel_settings(address)
+    metrics_host = str(ipaddress.IPv4Address(metrics_host or '127.0.0.1'))
     return f'''[Unit]
 Description=rjjVPN private dashboard
 After=network-online.target awg-quick@awg0.service
@@ -43,6 +44,7 @@ Environment=RJJV_DB={ROOT}/dashboard.sqlite3
 Environment=RJJV_CLIENT_DIR=/root/awg
 Environment=RJJV_PASSWORD_FILE={ROOT}/bootstrap-password
 Environment=RJJV_ENABLE_CREATE={int(enable_create)}
+Environment=RJJV_METRICS_HOST={metrics_host}
 ExecStart=/usr/bin/python3 {APP}/dashboard.py
 Restart=on-failure
 RestartSec=3
@@ -55,12 +57,12 @@ WantedBy=multi-user.target
 '''
 
 
-def install_panel(remote, address, password, enable_create=False):
+def install_panel(remote, address, password, enable_create=False, metrics_host=None):
     """Install only into a completely unused destination; never overwrite."""
     ip,_=panel_settings(address)
     if len(password)<12 or len(password)>256 or password!=password.strip() or '\n' in password or '\r' in password:
         raise ValueError('Пароль панели: от 12 до 256 символов, без пробелов по краям и перевода строки')
-    unit=render_unit(address, enable_create)
+    unit=render_unit(address, enable_create, metrics_host)
     # A collision stops before uploading any files or credentials.
     remote.shell(f'''test ! -e {ROOT}
 test ! -e /etc/systemd/system/rjjvpn-dashboard.service

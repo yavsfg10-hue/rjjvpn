@@ -92,6 +92,33 @@ function renderUsers(users){
     if(!shown.length){const row=document.createElement('tr');cell(row,'Нет подходящих клиентов');tbody.append(row)}
 }
 for(const id of ['search','filter','sort']) document.getElementById(id).addEventListener('input',()=>{if(latest)renderUsers(latest)});
+const metricHistory={ru:{},fi:{}};
+const serverPanel=document.getElementById('server');
+const metricsStyle=document.createElement('style');
+metricsStyle.textContent=`.metrics-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.metric{background:#202329;border:1px solid #ffffff1a;border-radius:12px;padding:16px;min-width:0}.metric-label{color:#abb4c1;font-size:12px}.metric-value{font-size:28px;font-weight:700;margin:9px 0 3px}.metric-detail,.metric-summary{font-size:11px;color:#a4afbf;min-height:18px}.metric-summary{display:flex;justify-content:space-between;margin-top:8px}.metric svg{width:100%;height:48px;margin-top:6px;display:block}.metrics-title{margin:22px 0 12px}.metrics-note{font-size:12px;color:#9aabc3}@media(max-width:800px){.metrics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}`;
+document.head.append(metricsStyle);
+const metricsRoot=document.createElement('div'); serverPanel.append(metricsRoot);
+function renderMetrics(key,title,metrics,details){
+  let section=document.getElementById('metrics-'+key);
+  if(!section){section=document.createElement('section');section.id='metrics-'+key;metricsRoot.append(section)}
+  const h=document.createElement('h3');h.className='metrics-title';h.textContent=title;
+  const note=document.createElement('p');note.className='metrics-note';note.textContent=metrics?'Графики за время открытия страницы':'Нет актуальных данных: сервер или источник недоступен';
+  const grid=document.createElement('div');grid.className='metrics-grid';
+  const ratio=(used,total)=>Number.isFinite(used)&&Number.isFinite(total)&&total>0?100*used/total:(total===0?0:null);
+  const rows=[['cpu','ЦП',metrics?.cpu_pct,null],['memory','Память',metrics?.memory_pct,details&&[details.memory_used,details.memory_total]],['swap','Подкачка',details?ratio(details.swap_used,details.swap_total):null,details&&[details.swap_used,details.swap_total]],['disk','Диск',metrics?.disk_pct,details&&[details.disk_used,details.disk_total]]];
+  for(const [id,label,value,amount] of rows){
+    const valid=Number.isFinite(value)&&value>=0&&value<=100, history=metricHistory[key][id]||(metricHistory[key][id]=[]);
+    if(valid){history.push(value);if(history.length>60)history.shift()} else {history.length=0}
+    const card=document.createElement('div');card.className='metric';const name=document.createElement('div');name.className='metric-label';name.textContent=label;
+    const number=document.createElement('div');number.className='metric-value';number.textContent=valid?value.toFixed(1)+' %':'—';
+    const detail=document.createElement('div');detail.className='metric-detail';detail.textContent=amount&&amount.every(Number.isFinite)?bytes(amount[0])+' / '+bytes(amount[1]):'Нет данных';
+    const summary=document.createElement('div');summary.className='metric-summary';const average=document.createElement('span'),peak=document.createElement('span');average.textContent=history.length?'СРЕДНЕЕ '+(history.reduce((a,b)=>a+b,0)/history.length).toFixed(1)+'%':'';peak.textContent=history.length?'ПИК '+Math.max(...history).toFixed(1)+'%':'';summary.append(average,peak);
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 100 50');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');
+    if(history.length>1){const line=document.createElementNS('http://www.w3.org/2000/svg','polyline');line.setAttribute('fill','none');line.setAttribute('stroke','#1687ff');line.setAttribute('stroke-width','1.2');line.setAttribute('vector-effect','non-scaling-stroke');line.setAttribute('points',history.map((v,i)=>`${i*100/(history.length-1)},${50-v/2}`).join(' '));svg.append(line)}
+    card.append(name,number,detail,summary,svg);grid.append(card);
+  }
+  section.replaceChildren(h,note,grid);
+}
 async function refresh(){
   try {
     const response=await fetch('/api/status',{cache:'no-store'}); if(!response.ok) throw Error();
@@ -102,6 +129,7 @@ async function refresh(){
     uplink.textContent=uplinkLabels[data.uplink_state]||'Неизвестно';
     uplink.title=data.uplink_state==='unknown'?'Не удалось достоверно получить состояние awg1.':data.uplink_handshake?`Последний handshake: ${new Date(data.uplink_handshake*1000).toLocaleString('ru-RU')}. Handshake не гарантирует доступность Финляндии.`:'Handshake не зарегистрирован. Это не подтверждает причину отсутствия связи.';
     const s=data.server, i=data.interfaces, fmt=n=>n==null?'—':n; document.getElementById('server-info').textContent=`awg0: ${i.awg0?'включён':'недоступен'} · awg1: ${i.awg1?'включён':'недоступен'} · CPU: ${fmt(s.cpu_pct)}% · RAM: ${fmt(s.memory_pct)}% · Диск: ${fmt(s.disk_pct)}% · Нагрузка за минуту: ${s.load_1m==null?'—':s.load_1m.toFixed(2)} · Время работы сервера: ${s.uptime_seconds==null?'—':Math.floor(s.uptime_seconds/3600)+' ч'}`;
+    renderMetrics('ru','Россия',s,data.server_details); renderMetrics('fi','Зарубежный VPS',data.fi_server||null,data.fi_server_details||null);
     const p=data.periods, sum=x=>bytes(x.from_client+x.to_client), from=users.reduce((n,u)=>n+(u.from_rate||0),0), to=users.reduce((n,u)=>n+(u.to_rate||0),0);
     statsText.textContent=`Сегодня: ${sum(p.today)} · 7 дней: ${sum(p.seven_days)} · 30 дней: ${sum(p.thirty_days)} · За время сбора: ${sum(p.observed)}. Скорость от клиентов: ${bytes(from)}/с; к клиентам: ${bytes(to)}/с. ${data.first_sample?'Данные с '+new Date(data.first_sample*1000).toLocaleString('ru-RU'):'Ожидание первого образца.'}`;
     chart.replaceChildren(); const history=data.speed_history, max=Math.max(1,...history.map(x=>x.from_rate+x.to_rate));

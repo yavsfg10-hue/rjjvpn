@@ -64,14 +64,6 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose_subnet(['10.0.0.0/8'], ['10.61.17.0/24'])
 
-    def test_dns_template_adapts_escaped_preflight_and_rules(self):
-        text = render_asset(asset('setup-ru-domains.sh'), '172.22.41.1/24', '8.8.8.8')
-        self.assertNotIn('172.16.17', text)
-        self.assertNotIn(r'172\.16\.17', text)
-        self.assertIn(r'172\.22\.41\.1/24', text)
-        self.assertIn('listen-address=172.22.41.1', text)
-        self.assertIn('from 172.22.41.0/24', text)
-
     def test_routing_template_keeps_endpoint_outside_tunnel(self):
         text = render_asset(asset('awg-routing.sh'), '172.22.41.1/24', '8.8.8.8')
         self.assertIn('AWG1_ENDPOINT="8.8.8.8"', text)

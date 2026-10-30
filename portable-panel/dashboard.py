@@ -17,6 +17,7 @@ from contextlib import closing
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 from mfa_store import MfaStore
+import fi_metrics
 
 BASE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('legacy', BASE / 'vpn-web.py')
@@ -197,7 +198,16 @@ def snapshot():
         uptime = int(float(pathlib.Path('/proc/uptime').read_text().split()[0]))
         load = os.getloadavg()[0]
     except (OSError, AttributeError, ValueError, IndexError, ZeroDivisionError): disk_used = uptime = load = None
-    return {'users': users, 'sampled_at': now, 'uplink_handshake': last, 'uplink_state': uplink_state, 'interfaces': {'awg0': link_up('awg0'), 'awg1': link_up('awg1')}, 'server': {'cpu_pct': cpu_usage(), 'memory_pct': memory, 'disk_pct': disk_used, 'uptime_seconds': uptime, 'load_1m': load}, 'periods': periods, 'first_sample': first_sample, 'speed_history': speed_history}
+    try:
+        mem_total = values['MemTotal'] * 1024
+        mem_used = (values['MemTotal'] - values['MemAvailable']) * 1024
+        swap_total = values['SwapTotal'] * 1024
+        swap_used = (values['SwapTotal'] - values['SwapFree']) * 1024
+        disk_total, disk_bytes = disk.total, disk.used
+    except (KeyError, UnboundLocalError):
+        mem_total = mem_used = swap_total = swap_used = disk_total = disk_bytes = None
+    fi = fi_metrics.current()
+    return {'fi_server': fi['metrics'] if fi else None, 'fi_server_details': fi['details'] if fi else None, 'server_details': {'memory_total': mem_total, 'memory_used': mem_used, 'swap_total': swap_total, 'swap_used': swap_used, 'disk_total': disk_total, 'disk_used': disk_bytes}, 'users': users, 'sampled_at': now, 'uplink_handshake': last, 'uplink_state': uplink_state, 'interfaces': {'awg0': link_up('awg0'), 'awg1': link_up('awg1')}, 'server': {'cpu_pct': cpu_usage(), 'memory_pct': memory, 'disk_pct': disk_used, 'uptime_seconds': uptime, 'load_1m': load}, 'periods': periods, 'first_sample': first_sample, 'speed_history': speed_history}
 
 def collect_forever():
     while True:
@@ -398,6 +408,7 @@ if __name__ == '__main__':
     from staff_store import StaffStore
     StaffStore(DB).initialize()
     threading.Thread(target=collect_forever, daemon=True).start()
+    threading.Thread(target=fi_metrics.run, daemon=True).start()
     import sys
     sys.modules['dashboard'] = sys.modules['__main__']
     from manager_bridge import ManagerHandler

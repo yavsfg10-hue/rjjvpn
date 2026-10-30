@@ -17,6 +17,8 @@ import uuid
 
 from config import choose_subnet, parse_config, render_asset, tunnel_config
 from remote import Remote, RemoteError
+from panel_installer import install_panel
+from monitoring_installer import install_monitoring
 
 BASE = Path(__file__).resolve().parent
 ASSETS = BASE / 'assets'
@@ -208,46 +210,38 @@ ExecStart=/root/awg/awg-routing.sh
 WantedBy=multi-user.target
 '''
     remote.upload(unit.encode(), '/etc/systemd/system/awg-routing.service', 0o644)
-    remote.upload(b'0 5 * * 1 root systemctl restart awg-routing.service\n', '/etc/cron.d/awg-routing-refresh', 0o644)
+    remote.upload(asset('ru-refresh.py').encode(), '/root/awg/ru-refresh.py', 0o700)
+    remote.upload(b'0 5 * * 1 root /usr/bin/python3 /root/awg/ru-refresh.py >>/root/awg/ru-refresh.log 2>&1\n', '/etc/cron.d/awg-routing-refresh', 0o644)
     remote.shell('bash -n /root/awg/awg-routing.sh\n'
                  'systemctl daemon-reload\n'
                  'systemctl enable --now awg-quick@awg1 awg-routing >/root/cascade-setup/routing.log 2>&1', timeout=180)
-    domains = render_asset(asset('setup-ru-domains.sh'), address, endpoint)
-    remote.upload(domains.encode(), RDIR + '/domains.sh', 0o700)
-    remote.shell('bash ' + RDIR + '/domains.sh >' + RDIR + '/domains.log 2>&1', timeout=600)
-    dns = str(ipaddress.IPv4Interface(address).ip)
-    # Last assignment wins in the installer's shell config. No private data is printed.
-    remote.shell(f"printf '\\nexport CLIENT_DNS=%s\\n' {shlex.quote(dns)} >> /root/awg/awgsetup_cfg.init")
+    # Client DNS is an ordinary external resolver; no DNS listener or interception.
+    remote.shell("printf '\nexport CLIENT_DNS=%s\n' 1.1.1.1 >> /root/awg/awgsetup_cfg.init")
 
 def verify(remote, address, endpoint):
-    dns = str(ipaddress.IPv4Interface(address).ip)
-    _, output, _ = remote.shell(f'''
-systemctl is-active awg-quick@awg0 awg-quick@awg1 awg-routing awg-domain-routing awg-ru-dns
-ip route get 1.1.1.1 mark 0x1
-ipset list ru | grep 'Number of entries'
-dig @{dns} yandex.ru A +short +time=5 +tries=1
-curl -4 --interface awg1 --max-time 20 -fsS https://api.ipify.org
-echo
-''', timeout=60)
-    if output.splitlines()[:5] != ['active'] * 5 or endpoint not in output.splitlines() or 'dev awg1 table 100' not in output:
+    _, output, _ = remote.shell("systemctl is-active awg-quick@awg0 awg-quick@awg1 awg-routing\n"
+                               "ip route get 1.1.1.1 mark 0x1\n"
+                               "ipset list ru -terse | grep 'Number of entries'\n"
+                               "ip -4 rule show\n", timeout=30)
+    if output.splitlines()[:3] != ['active'] * 3 or 'dev awg1 table 100' not in output or 'Number of entries:' not in output or 'unreachable' not in output:
         raise RemoteError('Проверка каскада не прошла; настройки оставлены для диагностики')
     return output
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Мастер каскада: РФ → зарубежный VPS, .ru/.рф автоматически через РФ')
+    parser = argparse.ArgumentParser(description='Мастер каскада: РФ → зарубежный VPS по списку российских IPv4-сетей')
     parser.add_argument('--check', action='store_true', help='только диагностика и план, без установки VPN')
     parser.add_argument('--resume', type=Path, help='папка предыдущего запуска с state.json')
     parser.add_argument('--profile', default='my-device', help='имя первого клиентского профиля')
     args = parser.parse_args(argv)
     if not args.check:
-        parser.error('Установка отключена: устаревшая схема включает DNS-маршрутизацию; необходима переработка и проверка на тестовых VPS.')
+        parser.error('Установка отключена до полного тестирования нового сценария на двух чистых VPS.')
     if not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,17}', args.profile):
         parser.error('Имя профиля: латиница, цифры, дефис, до 18 символов; мастер добавит уникальный суффикс')
     try:
         import paramiko  # noqa: F401
     except ImportError:
         parser.error('Установите зависимости: python -m pip install -r requirements.txt')
-    for name in ('install_amneziawg.sh', 'awg-routing.sh', 'setup-ru-domains.sh'):
+    for name in ('install_amneziawg.sh', 'awg-routing.sh', 'ru-refresh.py'):
         asset(name)
     saved = json.loads((args.resume / 'state.json').read_text(encoding='utf-8')) if args.resume else {}
     run = args.resume or BASE / 'runs' / (time.strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6])
@@ -284,6 +278,8 @@ def main(argv=None):
             raise ValueError('На входе уже есть awg1. Этот каскад не перезаписываем. Используйте отдельные VPS или прежний --resume.')
         if einv['routing_conflict'] and not owned_entry:
             raise ValueError('Таблица маршрутизации 100 или метка 0x1 уже используется; существующие правила не перезаписываем')
+        if chosen_exit and chosen_exit['kind'] != 'native':
+            raise ValueError('Мониторинг пока поддерживает только нативный AWG на выходном VPS')
         if existing_entry and not existing_entry['managed']:
             raise ValueError('Нативная Amnezia на входе не принадлежит поддерживаемому установщику; автоматическая переделка запрещена')
         protocol = (chosen_exit or existing_entry or {}).get('generation', '3.1')
@@ -309,8 +305,8 @@ def main(argv=None):
         print(f"  Вход {entry.host}:{entry_port}, подсеть {entry_address}, AWG {protocol}.")
         print('  РФ: ' + ('использовать нативную установку' if existing_entry else 'добавить отдельную нативную установку; существующие Docker-контейнеры сохраняются'))
         print('  Заграница: ' + ('добавить отдельного клиента в ' + chosen_exit['kind'] if chosen_exit else 'установить AmneziaWG'))
-        print('  .ru/.рф и российские IP → РФ; остальное → зарубежный VPS.')
-        print('  DNS доступен только в VPN, автозапуск и обновление RU-сетей включены.')
+        print('  Российские IPv4-сети → РФ; остальное → зарубежный VPS.')
+        print('  DNS-перехват и сбор IP доменов не устанавливаются; для клиентов используется внешний DNS.')
         if not existing_entry or not chosen_exit:
             print('  Установка модулей обновляет пакеты, отключает IPv6 хоста и перезагружает затронутый VPS до двух раз.')
             print('  Работающие сайты могут прерваться при перезагрузке; IPv6-сервисы требуют отдельного плана.')
@@ -321,6 +317,11 @@ def main(argv=None):
         if input('Для выполнения этого плана введите УСТАНОВИТЬ: ').strip() != 'УСТАНОВИТЬ':
             print('Установка отменена.')
             return 0
+        panel_password = getpass.getpass('Придумайте пароль панели (не менее 12 символов): ')
+        if panel_password != getpass.getpass('Повторите пароль панели: '):
+            raise ValueError('Пароли панели не совпадают')
+        if len(panel_password) < 12 or len(panel_password) > 256 or panel_password != panel_password.strip():
+            raise ValueError('Пароль панели должен содержать от 12 до 256 символов')
         for remote in (entry, exit_remote):
             owner = json.dumps({'run_id': run_id, 'version': VERSION}).encode()
             remote.upload(owner, RDIR + '/owner.json')
@@ -358,18 +359,25 @@ def main(argv=None):
                     ' >>/root/cascade-setup/client.log 2>&1', timeout=120)
         data = entry.read('/root/awg/' + client_name + '.conf')
         # Verify the generated DNS, never print the profile.
-        if parse_config(data.decode())[0][1].get('DNS') != str(ipaddress.ip_interface(entry_address).ip):
-            raise RemoteError('Созданный профиль не содержит наш DNS; импорт пока запрещён')
+        if parse_config(data.decode())[0][1].get('DNS') != '1.1.1.1':
+            raise RemoteError('Созданный профиль не содержит ожидаемый внешний DNS; импорт пока запрещён')
         destination = run / (client_name + '.conf')
         if not destination.exists():
             save_secret(destination, data)
+        state.update(stage='panel', client_name=client_name)
+        state_write(run / 'state.json', state)
+        if chosen_exit['kind'] != 'native':
+            raise RemoteError('Мониторинг пока поддерживает только нативный AWG на выходе')
+        panel_url = install_panel(entry, entry_address, panel_password, metrics_host=str(ipaddress.ip_interface(exit_address).ip))
+        tunnel_address = parse_config(profile)[0][1]['Address'].split(',')[0].strip()
+        install_monitoring(entry, exit_remote, str(ipaddress.ip_interface(tunnel_address).ip), str(ipaddress.ip_interface(exit_address).ip))
         state.update(stage='complete', client_name=client_name)
         state_write(run / 'state.json', state)
         print('\nГОТОВО. Серверные проверки пройдены.')
         print('Профиль устройства:', destination)
+        print('Панель внутри VPN:', panel_url)
         print('Импортируйте в приложение с поддержкой AWG ' + protocol + '.')
-        print('В AmneziaVPN проверьте DNS приложения:', str(ipaddress.ip_interface(entry_address).ip))
-        print('Отключите внешний DNS-over-HTTPS браузера для работы доменных правил.')
+        print('Профиль использует внешний DNS 1.1.1.1 без перехвата DNS.')
         print('После подключения устройства проверьте зарубежный IP и российский выход по инструкции README.')
     finally:
         entry.close()

@@ -32,9 +32,12 @@ class ShellTemplateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
         self.assertIn('net.ipv4.conf.awg1.rp_filter=2', remote.uploads['/root/awg/awg-routing.sh'])
         self.assertIn('priority 10001 unreachable', remote.uploads['/root/awg/awg-routing.sh'])
-        self.assertIn('ru_domains', remote.uploads['/root/cascade-setup/domains.sh'])
+        self.assertNotIn('/root/cascade-setup/domains.sh', remote.uploads)
         self.assertIn('CLIENT_DNS', '\n'.join(remote.scripts))
-        self.assertNotIn('172.16.17', remote.uploads['/root/cascade-setup/domains.sh'])
+        cron = remote.uploads['/etc/cron.d/awg-routing-refresh']
+        self.assertIn('ru-refresh.py', cron)
+        self.assertNotIn('restart', cron)
+        self.assertNotIn('dnsmasq', '\n'.join(remote.scripts).lower())
 
 if __name__ == '__main__':
     unittest.main()
