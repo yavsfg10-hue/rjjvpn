@@ -8,6 +8,7 @@ import subprocess
 from urllib.parse import urlsplit, parse_qs
 import dashboard
 from staff_store import StaffStore
+from pause_proxy import PauseProxy
 
 CLI = '/root/vpn-manager.sh'
 
@@ -24,7 +25,7 @@ class ManagerHandler(dashboard.Handler):
             if not self.guard():
                 return
             enabled = pathlib.Path(CLI).is_file()
-            return self.send_page(json.dumps({'enabled': enabled, 'can_delete': getattr(self.server, 'delete_manager', None) is not None}), content_type='application/json; charset=utf-8')
+            return self.send_page(json.dumps({'enabled': enabled, 'can_delete': getattr(self.server, 'delete_manager', None) is not None, 'can_switch': PauseProxy().available()}), content_type='application/json; charset=utf-8')
         return super().do_GET()
 
     def do_POST(self):
@@ -60,6 +61,19 @@ class ManagerHandler(dashboard.Handler):
                 return self.send_page(str(error) or 'Неверные данные', 400)
             except (OSError, sqlite3.Error, subprocess.SubprocessError):
                 return self.send_page('Не удалось выполнить операцию', 503)
+        if path == '/api/users/switch':
+            if not self.guard(): return
+            if not self.valid_origin(): return self.send_page('Недопустимый источник',403)
+            if self.headers.get('Content-Type','').split(';',1)[0] != 'application/x-www-form-urlencoded': return self.send_page('Неверный формат',415)
+            try:
+                size=int(self.headers.get('Content-Length','-1'))
+                if not 0 <= size <= 2048: raise ValueError()
+                form=parse_qs(self.rfile.read(size).decode('utf-8'),keep_blank_values=True)
+                if not hmac.compare_digest(form.get('csrf',[''])[0],dashboard.legacy.CSRF): return self.send_page('Неверный CSRF',403)
+                key=form.get('key',[''])[0];action=form.get('action',[''])[0]
+                if not PauseProxy().change(key,action): return self.send_page('Переключение не подтверждено; проверьте состояние.',503)
+                return self.send_page(json.dumps({'ok':True}),content_type='application/json; charset=utf-8')
+            except (ValueError,UnicodeDecodeError): return self.send_page('Неверные данные',400)
         if path == '/api/users/delete':
             if not self.guard(): return
             if not self.valid_origin(): return self.send_page('Недопустимый источник', 403)

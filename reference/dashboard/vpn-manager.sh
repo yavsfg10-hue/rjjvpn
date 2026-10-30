@@ -29,11 +29,13 @@ need_server() {
 case "${1:-}" in
   create|remove|remove-safe)
     /usr/bin/python3 /root/rjjvpn-dashboard/app/safe_delete_cli.py --check || exit 1
+    /usr/bin/python3 /root/rjjvpn-dashboard/app/pause_cli.py --check || exit 1
     ;;
 esac
 
 case "${1:-}" in
 recover-deletion)
+  /usr/bin/python3 /root/rjjvpn-dashboard/app/pause_cli.py --check || exit 1
   /usr/bin/python3 /root/rjjvpn-dashboard/app/safe_delete_cli.py --recover
   ;;
 remove-safe)

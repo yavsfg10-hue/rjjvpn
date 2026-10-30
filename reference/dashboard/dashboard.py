@@ -17,6 +17,7 @@ from contextlib import closing
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 from mfa_store import MfaStore
+from pause_proxy import PauseProxy
 import fi_metrics
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -199,6 +200,21 @@ def snapshot():
                 db.execute('INSERT INTO samples VALUES (?,?,?,?,?)', (key, now, dr, ds, handshake))
             elapsed = now - row[4] if row else 0
             users.append({'name': names.get(key, 'Неизвестный клиент'), 'key': key, 'config_available': key in names, 'ip': ', '.join(value.get('allowed-ips', [])), 'handshake': handshake, 'active': bool(handshake and 0 <= now-handshake <= 180), 'from_client': total_received, 'to_client': total_sent, 'from_rate': dr / elapsed if elapsed > 0 else None, 'to_rate': ds / elapsed if elapsed > 0 else None})
+        for user in users: user['paused'] = False
+        pause_state = 'ok'
+        try:
+            for item in PauseProxy().list_paused():
+                key=item['key']
+                if key in peers:
+                    pause_state = 'unknown'
+                    continue
+                prior = db.execute('SELECT total_received,total_sent FROM peers WHERE public_key=?', (key,)).fetchone()
+                users.append({'name':names.get(key,'Неизвестный клиент'),'key':key,'config_available':key in names,
+                              'ip':item['address'],'handshake':0,'active':False,'paused':True,
+                              'from_client':prior[0] if prior else 0,'to_client':prior[1] if prior else 0,
+                              'from_rate':None,'to_rate':None})
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            pause_state = 'unknown'
         periods = {}
         midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
         for label, since in [('today', midnight), ('seven_days', now - 7 * 86400), ('thirty_days', now - 30 * 86400), ('observed', 0)]:
@@ -232,7 +248,7 @@ def snapshot():
     except (KeyError, UnboundLocalError):
         mem_total = mem_used = swap_total = swap_used = disk_total = disk_bytes = None
     fi = fi_metrics.current()
-    return {'fi_server': fi['metrics'] if fi else None, 'fi_server_details': fi['details'] if fi else None, 'server_details': {'memory_total': mem_total, 'memory_used': mem_used, 'swap_total': swap_total, 'swap_used': swap_used, 'disk_total': disk_total, 'disk_used': disk_bytes}, 'users': users, 'sampled_at': now, 'uplink_handshake': last, 'uplink_state': uplink_state, 'interfaces': {'awg0': link_up('awg0'), 'awg1': link_up('awg1')}, 'server': {'cpu_pct': cpu_usage(), 'memory_pct': memory, 'disk_pct': disk_used, 'uptime_seconds': uptime, 'load_1m': load}, 'periods': periods, 'first_sample': first_sample, 'speed_history': speed_history}
+    return {'pause_state': pause_state, 'fi_server': fi['metrics'] if fi else None, 'fi_server_details': fi['details'] if fi else None, 'server_details': {'memory_total': mem_total, 'memory_used': mem_used, 'swap_total': swap_total, 'swap_used': swap_used, 'disk_total': disk_total, 'disk_used': disk_bytes}, 'users': users, 'sampled_at': now, 'uplink_handshake': last, 'uplink_state': uplink_state, 'interfaces': {'awg0': link_up('awg0'), 'awg1': link_up('awg1')}, 'server': {'cpu_pct': cpu_usage(), 'memory_pct': memory, 'disk_pct': disk_used, 'uptime_seconds': uptime, 'load_1m': load}, 'periods': periods, 'first_sample': first_sample, 'speed_history': speed_history}
 
 def collect_forever():
     while True:
