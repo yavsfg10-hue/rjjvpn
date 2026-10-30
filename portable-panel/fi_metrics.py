@@ -13,6 +13,7 @@ SSH = ['/usr/bin/ssh', '-F', '/dev/null', '-o', 'BatchMode=yes',
        '-o', 'StrictHostKeyChecking=yes', '-o', 'IdentitiesOnly=yes',
        '-o', 'UserKnownHostsFile=/root/rjjvpn-dashboard/metrics/fi_known_hosts',
        '-i', '/root/rjjvpn-dashboard/metrics/fi_metrics_key',
+       '-p', os.environ.get('RJJV_METRICS_PORT', '22'),
        'rjjmetrics@' + os.environ.get('RJJV_METRICS_HOST', '127.0.0.1')]
 FIELDS = ('cpu_total', 'cpu_idle', 'memory_total', 'memory_used',
           'swap_total', 'swap_used', 'disk_total', 'disk_used')

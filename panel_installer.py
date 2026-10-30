@@ -23,9 +23,11 @@ def panel_settings(address):
     return str(interface.ip),str(interface.network)
 
 
-def render_unit(address, enable_create=False, metrics_host=None):
+def render_unit(address, enable_create=False, metrics_host=None, metrics_port=22):
     ip,network=panel_settings(address)
     metrics_host = str(ipaddress.IPv4Address(metrics_host or '127.0.0.1'))
+    metrics_port = int(metrics_port)
+    if not 1 <= metrics_port <= 65535: raise ValueError('Некорректный SSH-порт мониторинга')
     return f'''[Unit]
 Description=rjjVPN private dashboard
 After=network-online.target awg-quick@awg0.service
@@ -45,6 +47,7 @@ Environment=RJJV_CLIENT_DIR=/root/awg
 Environment=RJJV_PASSWORD_FILE={ROOT}/bootstrap-password
 Environment=RJJV_ENABLE_CREATE={int(enable_create)}
 Environment=RJJV_METRICS_HOST={metrics_host}
+Environment=RJJV_METRICS_PORT={metrics_port}
 ExecStart=/usr/bin/python3 {APP}/dashboard.py
 Restart=on-failure
 RestartSec=3
@@ -57,12 +60,12 @@ WantedBy=multi-user.target
 '''
 
 
-def install_panel(remote, address, password, enable_create=False, metrics_host=None):
+def install_panel(remote, address, password, enable_create=False, metrics_host=None, metrics_port=22):
     """Install only into a completely unused destination; never overwrite."""
     ip,_=panel_settings(address)
     if len(password)<12 or len(password)>256 or password!=password.strip() or '\n' in password or '\r' in password:
         raise ValueError('Пароль панели: от 12 до 256 символов, без пробелов по краям и перевода строки')
-    unit=render_unit(address, enable_create, metrics_host)
+    unit=render_unit(address, enable_create, metrics_host, metrics_port)
     # A collision stops before uploading any files or credentials.
     remote.shell(f'''test ! -e {ROOT}
 test ! -e /etc/systemd/system/rjjvpn-dashboard.service

@@ -13,8 +13,12 @@ def install_monitoring(entry, exit_server, entry_ip, exit_ip):
     exit_ip = str(ipaddress.IPv4Address(exit_ip))
     if not ipaddress.IPv4Address(entry_ip).is_private or not ipaddress.IPv4Address(exit_ip).is_private:
         raise ValueError('Адреса мониторинга должны находиться в частном VPN-туннеле')
+    port = int(exit_server.port)
+    if not 1 <= port <= 65535:
+        raise ValueError('Некорректный SSH-порт мониторинга')
     key = exit_server.client.get_transport().get_remote_server_key()
-    host_key = f'{exit_ip} {key.get_name()} {key.get_base64()}\n'
+    known_host = exit_ip if port == 22 else f'[{exit_ip}]:{port}'
+    host_key = f'{known_host} {key.get_name()} {key.get_base64()}\n'
     if key.get_name() not in ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521'):
         raise ValueError('Неподдерживаемый SSH host key')
     exit_server.shell('! getent passwd rjjmetrics >/dev/null\ntest ! -e /home/rjjmetrics\ntest ! -e ' + SCRIPT)
@@ -29,8 +33,10 @@ def install_monitoring(entry, exit_server, entry_ip, exit_ip):
                       'useradd -m -s /bin/sh -p "$password_hash" rjjmetrics\n'
                       'install -d -o rjjmetrics -g rjjmetrics -m 700 /home/rjjmetrics/.ssh')
     exit_server.upload(authorized.encode('ascii'), '/home/rjjmetrics/.ssh/authorized_keys', 0o600)
-    exit_server.shell('chown rjjmetrics:rjjmetrics /home/rjjmetrics/.ssh/authorized_keys')
+    exit_server.shell('chown rjjmetrics:rjjmetrics /home/rjjmetrics/.ssh/authorized_keys\n'
+                      f'if command -v ufw >/dev/null && ufw status | grep -q \"^Status: active\"; then '
+                      f'ufw allow in on awg0 from {entry_ip} to {exit_ip} port {port} proto tcp >/dev/null; fi')
     entry.shell(f'ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes '
                 f'-o IdentitiesOnly=yes -o UserKnownHostsFile={ROOT}/fi_known_hosts '
-                f'-i {ROOT}/fi_metrics_key {shlex.quote("rjjmetrics@" + exit_ip)} '
+                f'-p {port} -i {ROOT}/fi_metrics_key {shlex.quote("rjjmetrics@" + exit_ip)} '
                 "| python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"memory_total\"]>0 and d[\"disk_total\"]>0'", timeout=20)

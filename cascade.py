@@ -400,7 +400,7 @@ def main(argv=None):
         state_write(run / 'state.json', state)
         if chosen_exit['kind'] != 'native':
             raise RemoteError('Мониторинг пока поддерживает только нативный AWG на выходе')
-        panel_url = install_panel(entry, entry_address, panel_password, metrics_host=str(ipaddress.ip_interface(exit_address).ip))
+        panel_url = install_panel(entry, entry_address, panel_password, metrics_host=str(ipaddress.ip_interface(exit_address).ip), metrics_port=exit_remote.port)
         install_monitoring(entry, exit_remote, tunnel_source, tunnel_target)
         state.update(stage='complete', client_name=client_name)
         state_write(run / 'state.json', state)

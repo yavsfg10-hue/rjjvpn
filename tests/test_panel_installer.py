@@ -20,6 +20,8 @@ class PanelInstallerTest(unittest.TestCase):
         self.assertIn('RJJV_VPN_CIDR=172.22.41.0/24',unit)
         self.assertIn('RJJV_BIND=172.22.41.1',unit)
         self.assertIn('RJJV_ENABLE_CREATE=0',unit)
+        self.assertIn('RJJV_METRICS_PORT=2222',render_unit('172.22.41.1/24',metrics_port=2222))
+        with self.assertRaises(ValueError): render_unit('172.22.41.1/24',metrics_port=65536)
         self.assertNotIn('0.0.0.0',unit)
         for value in ('8.8.8.8/24','192.168.1.1/16','127.0.0.1/24'):
             with self.subTest(value=value),self.assertRaises(ValueError):panel_settings(value)

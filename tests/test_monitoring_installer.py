@@ -9,7 +9,7 @@ class Transport:
 class Client:
     def get_transport(self): return Transport()
 class Remote:
-    def __init__(self, conflict=False): self.calls=[]; self.uploads=[]; self.client=Client(); self.conflict=conflict
+    def __init__(self, conflict=False): self.calls=[]; self.uploads=[]; self.client=Client(); self.conflict=conflict; self.port=2222
     def shell(self, script, **kwargs):
         self.calls.append(script)
         if self.conflict: raise RuntimeError('conflict')
@@ -24,8 +24,10 @@ class MonitoringInstallerTest(unittest.TestCase):
         self.assertIn('restrict,from="10.44.0.2",command=',auth)
         self.assertIn('rjjvpn-fi-metrics.py',auth)
         hosts = next(data.decode() for path,data,mode in entry.uploads if path.endswith('fi_known_hosts'))
-        self.assertEqual(hosts,'10.44.0.1 ssh-ed25519 HOSTKEY\n')
+        self.assertEqual(hosts,'[10.44.0.1]:2222 ssh-ed25519 HOSTKEY\n')
         self.assertIn('StrictHostKeyChecking=yes','\n'.join(entry.calls))
+        self.assertIn('-p 2222','\n'.join(entry.calls))
+        self.assertIn('ufw allow in on awg0 from 10.44.0.2 to 10.44.0.1 port 2222 proto tcp','\n'.join(exit_server.calls))
     def test_conflicting_account_stops_before_key_or_upload(self):
         entry, exit_server = Remote(), Remote(conflict=True)
         with self.assertRaises(RuntimeError): install_monitoring(entry, exit_server, '10.44.0.2', '10.44.0.1')
