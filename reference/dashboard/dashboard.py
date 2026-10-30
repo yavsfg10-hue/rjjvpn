@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
+from http.cookies import SimpleCookie, CookieError
 import pathlib
 import shutil
 import sqlite3
@@ -25,6 +27,37 @@ DB = pathlib.Path(os.environ.get('RJJV_DB', '/root/rjjvpn-dashboard/dashboard.sq
 AUTH_LOCK = threading.Lock()
 CPU_LOCK = threading.Lock()
 CPU_PREVIOUS = None
+SESSION_IDLE_SECONDS = 30 * 60
+SESSION_MAX_SECONDS = 8 * 3600
+SESSION_LOCK = threading.Lock()
+SESSIONS = {}
+
+def session_create():
+    now = time.monotonic()
+    token = secrets.token_urlsafe(32)
+    with SESSION_LOCK:
+        for key, item in list(SESSIONS.items()):
+            if now - item[0] >= SESSION_IDLE_SECONDS or now - item[1] >= SESSION_MAX_SECONDS or item[2] != legacy.SESSION_KEY:
+                SESSIONS.pop(key, None)
+        if len(SESSIONS) >= 1024:
+            raise RuntimeError('Too many active sessions')
+        SESSIONS[token] = (now, now, legacy.SESSION_KEY)
+    return token
+
+def session_valid(token, touch=False):
+    if not isinstance(token, str) or len(token) > 128:
+        return False
+    now = time.monotonic()
+    with SESSION_LOCK:
+        item = SESSIONS.get(token)
+        if item is None:
+            return False
+        if now < item[0] or now - item[0] >= SESSION_IDLE_SECONDS or now - item[1] >= SESSION_MAX_SECONDS or item[2] != legacy.SESSION_KEY:
+            SESSIONS.pop(token, None)
+            return False
+        if touch:
+            SESSIONS[token] = (now, item[1], item[2])
+        return True
 
 def cpu_usage():
     global CPU_PREVIOUS
@@ -204,6 +237,17 @@ def collect_forever():
         time.sleep(30)
 
 class Handler(legacy.Handler):
+    def session_token(self):
+        try:
+            cookie = SimpleCookie()
+            cookie.load(self.headers.get('Cookie', ''))
+            return cookie['rjjvpn'].value
+        except (KeyError, ValueError, TypeError, CookieError):
+            return ''
+
+    def authorized(self):
+        return session_valid(self.session_token())
+
     def valid_host(self):
         allowed = {f'{host}:{legacy.PORT}' for host in ('127.0.0.1', 'localhost', '10.99.0.1')}
         if self.headers.get('Host', '').lower() not in allowed:
@@ -217,7 +261,7 @@ class Handler(legacy.Handler):
 
     def login_page(self, error=''):
         message = f'<p style="color:#ff8790">{legacy.esc(error)}</p>' if error else ''
-        body = f'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход — rjjVPN</title>{legacy.STYLE}</head><body><main class="login-wrap"><section class="login-box"><h1>rjjVPN</h1><p>Панель управления VPN · Доступ администратора</p>{message}<form method="post" action="/login"><input type="hidden" name="csrf" value="{legacy.CSRF}"><label>Логин</label><input name="username" value="admin" required autocomplete="username"><label>Пароль</label><input name="password" type="password" required autocomplete="current-password"><label>Код 2FA, если включён</label><input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button type="submit">Войти в rjjVPN</button></form><p><small>Доступ только через защищённый VPN</small></p></section></main></body></html>'''
+        body = f'''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход — rjjVPN</title>{legacy.STYLE}</head><body><main class="login-wrap"><section class="login-box"><h1 style="display:flex;align-items:center;gap:12px"><img src="/logo.png" alt="" width="56" height="56" style="border-radius:50%;object-fit:cover">rjjVPN</h1><p>Панель управления VPN · Доступ администратора</p>{message}<form method="post" action="/login"><input type="hidden" name="csrf" value="{legacy.CSRF}"><label>Логин</label><input name="username" value="admin" required autocomplete="username"><label>Пароль</label><input name="password" type="password" required autocomplete="current-password"><label>Код 2FA, если включён</label><input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button type="submit">Войти в rjjVPN</button></form><p><small>Доступ только через защищённый VPN</small></p></section></main></body></html>'''
         self.send_page(body)
 
     def send_page(self, body, status=200, content_type='text/html; charset=utf-8'):
@@ -236,9 +280,10 @@ class Handler(legacy.Handler):
         path = urlsplit(self.path).path
         if path in ('/brand', '/login'):
             return super().do_GET()
-        if not self.guard(): return
         if path == '/logo.png':
+            if not self.valid_host(): return
             return self.send_page((BASE / 'logo.png').read_bytes(), content_type='image/png')
+        if not self.guard(): return
         if path == '/api/status':
             try:
                 data=snapshot()
@@ -327,15 +372,26 @@ class Handler(legacy.Handler):
                     db.execute('INSERT INTO login_audit (at,source,success,action) VALUES (?,?,?,?)', (now, source, int(good), 'login'))
             if not good:
                 return self.login_page('Неверный логин или пароль')
-            expiry = str(now + 8 * 3600)
-            signature = hmac.new(legacy.SESSION_KEY, expiry.encode(), hashlib.sha256).hexdigest()
+            token = session_create()
             self.send_response(303)
             self.send_header('Location', '/')
-            self.send_header('Set-Cookie', f'rjjvpn={expiry}.{signature}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800')
+            self.send_header('Set-Cookie', f'rjjvpn={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
+        if urlsplit(self.path).path == '/api/activity':
+            if not self.guard(): return
+            if not self.valid_origin(): return self.send_page('Недопустимый источник', 403)
+            if self.headers.get('Content-Type', '').split(';', 1)[0] != 'application/x-www-form-urlencoded': return self.send_page('Неверный формат', 415)
+            try:
+                size = int(self.headers.get('Content-Length', '-1'))
+                if not 0 <= size <= 256: raise ValueError()
+                form = parse_qs(self.rfile.read(size).decode('utf-8'), keep_blank_values=True)
+            except (ValueError, UnicodeDecodeError): return self.send_page('Неверные данные', 400)
+            if not hmac.compare_digest(form.get('csrf', [''])[0], legacy.CSRF): return self.send_page('Неверный CSRF', 403)
+            if not session_valid(self.session_token(), touch=True): return self.send_page('Сессия истекла', 401)
+            return self.send_page('ok', content_type='text/plain; charset=utf-8')
         if urlsplit(self.path).path in ('/api/mfa/start', '/api/mfa/confirm', '/api/mfa/disable'):
             if not self.guard(): return
             if not self.valid_origin(): return self.send_page('Недопустимый источник', 403)

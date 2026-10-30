@@ -2,6 +2,21 @@
 const bytes = n => { const units=['Б','КиБ','МиБ','ГиБ','ТиБ']; let i=0; while(n>=1024&&i<units.length-1){n/=1024;i++} return `${n.toFixed(i?1:0)} ${units[i]}`; };
 const cell = (row, value, cls='') => { const td=document.createElement('td'); td.textContent=value; td.className=cls; row.append(td); };
 let latest=null;
+let lastActivitySent=0, activityInFlight=false;
+async function noteActivity(event){
+  if(!event.isTrusted || activityInFlight || Date.now()-lastActivitySent<20000) return;
+  activityInFlight=true;lastActivitySent=Date.now();
+  try{
+    const csrfResponse=await fetch('/api/csrf',{cache:'no-store'});
+    if(csrfResponse.redirected){location.assign('/login');return}
+    if(!csrfResponse.ok) return;
+    const {csrf}=await csrfResponse.json();
+    const response=await fetch('/api/activity',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf})});
+    if(response.redirected || response.status===401)location.assign('/login');
+  }catch(error){lastActivitySent=0}finally{activityInFlight=false}
+}
+for(const eventName of ['pointerdown','keydown','scroll','touchstart']) document.addEventListener(eventName,noteActivity,{passive:true});
+
 let deletionAvailable=false;
 const onlineCounter=document.getElementById('active');
 const onlineLabel=onlineCounter.parentElement.querySelector('.label');
@@ -129,7 +144,7 @@ function renderMetrics(key,title,metrics,details){
 }
 async function refresh(){
   try {
-    const response=await fetch('/api/status',{cache:'no-store'}); if(!response.ok) throw Error();
+    const response=await fetch('/api/status',{cache:'no-store'}); if(response.redirected){location.assign('/login');return} if(!response.ok) throw Error();
     const data=await response.json(), users=data.users; latest=users; if(!document.getElementById('users').contains(document.activeElement))renderUsers(users);
     document.getElementById('count').textContent=users.length; document.getElementById('active').textContent=users.filter(u=>u.active).length;
     document.getElementById('total').textContent=bytes(users.reduce((n,u)=>n+u.from_client+u.to_client,0));
