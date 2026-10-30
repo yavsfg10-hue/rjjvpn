@@ -39,5 +39,15 @@ class ShellTemplateTests(unittest.TestCase):
         self.assertNotIn('restart', cron)
         self.assertNotIn('dnsmasq', '\n'.join(remote.scripts).lower())
 
+    def test_tunnel_monitoring_route_is_scoped_and_checked(self):
+        remote = CaptureRemote()
+        apply_routing(remote, '172.22.41.1/24', '8.8.8.8', '172.22.61.2', '172.22.61.1')
+        script = remote.uploads['/root/awg/awg-routing.sh']
+        self.assertIn('ip -4 route show exact 172.22.61.1/32', script)
+        self.assertIn('ip -4 route replace 172.22.61.1/32 dev awg1 src 172.22.61.2', script)
+        self.assertIn('monitoring route already exists', script)
+        with self.assertRaises(ValueError):
+            apply_routing(CaptureRemote(), '172.22.41.1/24', '8.8.8.8', '1.1.1.1', '172.22.61.1')
+
 if __name__ == '__main__':
     unittest.main()

@@ -12,7 +12,7 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
 & $venvPython -m pip install -r (Join-Path $PSScriptRoot 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Could not install Python dependencies.' }
 $taskArguments = @((Join-Path $PSScriptRoot 'cascade.py'))
-if ($Check) { $taskArguments += '--check' }
+if ($Check) { $taskArguments += '--check' } else { $taskArguments += '--experimental-install' }
 if ($Resume) { $taskArguments += @('--resume', $Resume) }
 & $venvPython @taskArguments
 exit $LASTEXITCODE

@@ -56,8 +56,9 @@ def inventory():
         if '=' in line:
             k, v = line.split('=', 1)
             osinfo[k] = v.strip('"')
-    public = urllib.request.urlopen('https://api.ipify.org', timeout=15).read().decode().strip()
-    ipaddress.IPv4Address(public)
+    # Derive the source address locally: do not disclose the server IP to a third party.
+    default_route = json.loads(command(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']))
+    public = str(ipaddress.IPv4Address(default_route[0]['prefsrc']))
     ips = json.loads(command(['ip', '-j', '-4', 'address', 'show']))
     addresses = [a['local'] for i in ips for a in i.get('addr_info', [])]
     routes = json.loads(command(['ip', '-j', '-4', 'route', 'show', 'table', 'all']))
@@ -89,7 +90,8 @@ def inventory():
     custom_routing = bool({'ru', 'ru_domains'} & set(sets)) or any(pathlib.Path(p).exists() for p in custom_paths)
     owner_path = ROOT / 'owner.json'
     owner_id = json.loads(owner_path.read_text()).get('run_id') if owner_path.exists() else None
-    return dict(os=osinfo.get('ID'), version=osinfo.get('VERSION_ID'), arch=os.uname().machine,
+    occupied_paths = [p for p in ('/root/awg', '/root/rjjvpn-dashboard', '/etc/amnezia/amneziawg/awg0.conf', '/etc/amnezia/amneziawg/awg1.conf', '/etc/systemd/system/rjjvpn-dashboard.service') if pathlib.Path(p).exists()]
+    return dict(occupied_paths=occupied_paths, os=osinfo.get('ID'), version=osinfo.get('VERSION_ID'), arch=os.uname().machine,
                 kernel=os.uname().release, public_ip=public, public_on_interface=public in addresses,
                 addresses=addresses, networks=networks, containers=containers,
                 installations=installs, used_ports=used_ports, services=known_services,

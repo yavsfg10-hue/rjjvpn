@@ -190,12 +190,25 @@ if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
 fi
 ''')
 
-def apply_routing(remote, address, endpoint):
+def apply_routing(remote, address, endpoint, tunnel_source=None, tunnel_target=None):
     routing = render_asset(asset('awg-routing.sh'), address, endpoint)
     # Policy routing needs loose reverse-path checks on the two VPN interfaces.
     # --no-tweaks intentionally does not apply the upstream global sysctl tuning.
     routing = routing.replace('set -euo pipefail',
         'set -euo pipefail\nsysctl -qw net.ipv4.conf.awg0.rp_filter=2 net.ipv4.conf.awg1.rp_filter=2', 1)
+    if tunnel_source is not None and tunnel_target is not None:
+        source = str(ipaddress.IPv4Address(tunnel_source))
+        target = str(ipaddress.IPv4Address(tunnel_target))
+        if not ipaddress.IPv4Address(source).is_private or not ipaddress.IPv4Address(target).is_private:
+            raise ValueError('Адреса туннеля должны быть частными')
+        routing += f'''\n# A narrowly scoped route lets the panel reach SSH on the exit VPS inside awg1.
+existing=$(ip -4 route show exact {target}/32)
+expected="{target} dev awg1 scope link src {source}"
+if [ -n "$existing" ] && [ "$existing" != "$expected" ]; then
+    echo "ERROR: monitoring route already exists" >&2; exit 1
+fi
+ip -4 route replace {target}/32 dev awg1 src {source}
+'''
     remote.upload(routing.encode(), '/root/awg/awg-routing.sh', 0o700)
     unit = '''[Unit]
 Description=AmneziaWG cascade routing
@@ -223,7 +236,9 @@ def verify(remote, address, endpoint):
                                "ip route get 1.1.1.1 mark 0x1\n"
                                "ipset list ru -terse | grep 'Number of entries'\n"
                                "ip -4 rule show\n", timeout=30)
-    if output.splitlines()[:3] != ['active'] * 3 or 'dev awg1 table 100' not in output or 'Number of entries:' not in output or 'unreachable' not in output:
+    count = re.search(r'Number of entries:\s*(\d+)', output)
+    drop = re.search(r'^\s*10001:\s+.*fwmark 0x1(?:/0x1)?\s+unreachable', output, re.MULTILINE)
+    if output.splitlines()[:3] != ['active'] * 3 or 'dev awg1 table 100' not in output or not count or int(count.group(1)) < 1000 or not drop:
         raise RemoteError('Проверка каскада не прошла; настройки оставлены для диагностики')
     return output
 
@@ -231,10 +246,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Мастер каскада: РФ → зарубежный VPS по списку российских IPv4-сетей')
     parser.add_argument('--check', action='store_true', help='только диагностика и план, без установки VPN')
     parser.add_argument('--resume', type=Path, help='папка предыдущего запуска с state.json')
+    parser.add_argument('--experimental-install', action='store_true', help='только для чистых тестовых VPS')
     parser.add_argument('--profile', default='my-device', help='имя первого клиентского профиля')
     args = parser.parse_args(argv)
+    if args.resume:
+        parser.error('Автоматическое продолжение пока не поддерживается: после прерывания нужна проверка вручную.')
+    if not args.check and not args.experimental_install:
+        parser.error('Для тестовой установки используйте bash start.sh; рабочие VPS применять нельзя.')
     if not args.check:
-        parser.error('Установка отключена до полного тестирования нового сценария на двух чистых VPS.')
+        print('ВНИМАНИЕ: тестовая версия, не проверенная на двух VPS. Только два чистых тестовых сервера!')
+        if input('Для продолжения введите ТЕСТ: ').strip() != 'ТЕСТ':
+            print('Установка отменена.')
+            return 0
     if not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,17}', args.profile):
         parser.error('Имя профиля: латиница, цифры, дефис, до 18 символов; мастер добавит уникальный суффикс')
     try:
@@ -271,6 +294,10 @@ def main(argv=None):
             print('  Сервисы:', ', '.join(inv['services']) or 'нет известных веб/БД-сервисов')
             print('  Контейнеры:', ', '.join(inv['containers']) or 'нет')
         einv, xinv = inventories
+        if not args.check:
+            for inv, label in ((einv, 'РФ'), (xinv, 'Выход')):
+                if inv['installations'] or inv['containers'] or inv['services'] or inv['existing_awg1'] or inv['routing_conflict'] or inv['managed_run'] or inv.get('occupied_paths'):
+                    raise ValueError(label + ': обнаружены существующие VPN, службы, контейнеры или файлы; установка разрешена только на чистые тестовые VPS')
         existing_entry = native(einv)
         chosen_exit = saved.get('chosen_exit') or select_exit(xinv)
         owned_entry = einv.get('owner_run_id') == run_id
@@ -347,7 +374,12 @@ def main(argv=None):
                     'ping -I awg1 -c 3 -W 3 1.1.1.1 >/root/cascade-setup/link.log 2>&1', timeout=30)
         state['stage'] = 'routing'
         state_write(run / 'state.json', state)
-        apply_routing(entry, entry_address, exit_remote.host)
+        tunnel_address = parse_config(profile)[0][1]['Address'].split(',')[0].strip()
+        tunnel_source = str(ipaddress.ip_interface(tunnel_address).ip)
+        tunnel_target = str(ipaddress.ip_interface(exit_address).ip)
+        if ipaddress.IPv4Address(tunnel_source) not in ipaddress.ip_interface(exit_address).network or tunnel_source == tunnel_target:
+            raise RemoteError('Адреса туннеля несовместимы; маршрутизация и мониторинг не применены')
+        apply_routing(entry, entry_address, exit_remote.host, tunnel_source, tunnel_target)
         result = verify(entry, entry_address, exit_remote.host)
         (run / 'verification.txt').write_text(result, encoding='utf-8')
         # New unique name avoids overwriting an existing person's profile.
@@ -369,8 +401,7 @@ def main(argv=None):
         if chosen_exit['kind'] != 'native':
             raise RemoteError('Мониторинг пока поддерживает только нативный AWG на выходе')
         panel_url = install_panel(entry, entry_address, panel_password, metrics_host=str(ipaddress.ip_interface(exit_address).ip))
-        tunnel_address = parse_config(profile)[0][1]['Address'].split(',')[0].strip()
-        install_monitoring(entry, exit_remote, str(ipaddress.ip_interface(tunnel_address).ip), str(ipaddress.ip_interface(exit_address).ip))
+        install_monitoring(entry, exit_remote, tunnel_source, tunnel_target)
         state.update(stage='complete', client_name=client_name)
         state_write(run / 'state.json', state)
         print('\nГОТОВО. Серверные проверки пройдены.')
@@ -387,7 +418,7 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        print('\nПрервано. Для продолжения используйте --resume с папкой запуска. Удалённая установка может ещё работать.')
+        print('\nПрервано. Удалённая установка может ещё работать; проверьте журналы и консоли. Автоматическое продолжение пока не поддерживается.')
         raise SystemExit(130)
     except Exception as exc:
         # Do not dump traceback/local variables: they may contain SSH passwords or VPN keys.

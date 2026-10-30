@@ -7,4 +7,7 @@ if [ ! -x .venv/bin/python ]; then
     python3 -m venv .venv || { echo 'Установите python3-venv и повторите.' >&2; exit 1; }
 fi
 .venv/bin/python -m pip install -r requirements.txt
+if [ "$#" -eq 0 ]; then
+    set -- --experimental-install
+fi
 exec .venv/bin/python cascade.py "$@"
