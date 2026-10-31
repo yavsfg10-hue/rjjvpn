@@ -30,11 +30,13 @@ class Remote:
 class FlowTest(unittest.TestCase):
     def test_single_run_reaches_both_server_monitoring(self):
         addresses=[({'host':'9.9.9.9','port':22,'username':'root'},'x'),({'host':'8.8.8.8','port':22,'username':'root'},'y')]
-        with patch.dict(sys.modules, {'paramiko':types.ModuleType('paramiko')}), tempfile.TemporaryDirectory() as d, patch.object(cascade,'BASE',pathlib.Path(d)), patch.object(cascade,'Remote',Remote), patch.object(cascade,'private_directory',lambda p:p.mkdir(parents=True,exist_ok=True)), patch.object(cascade,'ask_host',side_effect=addresses), patch.object(cascade,'install_worker'), patch.object(cascade,'install_awg'), patch.object(cascade,'write_firewall'), patch.object(cascade,'apply_routing') as routing, patch.object(cascade,'verify',return_value='ok'), patch.object(cascade,'install_panel',return_value='http://172.16.17.1:8765') as panel, patch.object(cascade,'install_monitoring') as monitoring, patch.object(cascade.getpass,'getpass',return_value='test-only-strong-password'), patch('builtins.input',side_effect=['ТЕСТ','УСТАНОВИТЬ']), patch('builtins.print'):
+        with patch.dict(sys.modules, {'paramiko':types.ModuleType('paramiko')}), tempfile.TemporaryDirectory() as d, patch.object(cascade,'BASE',pathlib.Path(d)), patch.object(cascade,'Remote',Remote), patch.object(cascade,'private_directory',lambda p:p.mkdir(parents=True,exist_ok=True)), patch.object(cascade,'ask_host',side_effect=addresses), patch.object(cascade,'install_worker'), patch.object(cascade,'install_awg'), patch.object(cascade,'write_firewall'), patch.object(cascade,'configure_exit_boot') as exit_boot, patch.object(cascade,'apply_routing') as routing, patch.object(cascade,'verify',return_value='ok'), patch.object(cascade,'install_panel',return_value='http://172.16.17.1:8765') as panel, patch.object(cascade,'install_monitoring') as monitoring, patch.object(cascade.getpass,'getpass',return_value='test-only-strong-password'), patch('builtins.input',side_effect=['ТЕСТ','УСТАНОВИТЬ']), patch('builtins.print'):
             self.assertEqual(cascade.main(['--experimental-install']),None)
             self.assertEqual(routing.call_args.args[-2:],('172.16.61.2','172.16.61.1'))
             self.assertEqual(monitoring.call_args.args[-2:],('172.16.61.2','172.16.61.1'))
             panel.assert_called_once()
+            exit_boot.assert_called_once()
+            self.assertEqual(exit_boot.call_args.args[-1], '172.16.61.0/24')
 
     def test_existing_service_aborts_before_installation(self):
         class BusyRemote(Remote):

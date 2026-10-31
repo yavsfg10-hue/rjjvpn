@@ -190,6 +190,40 @@ if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
 fi
 ''')
 
+def configure_exit_boot(remote, network):
+    """On a clean exit VPS, keep AWG and its narrowly scoped NAT rule across reboot."""
+    network = str(ipaddress.IPv4Network(network, strict=True))
+    if not ipaddress.IPv4Network(network).is_private:
+        raise ValueError('Подсеть выходного VPN должна быть частной')
+    script = r'''#!/bin/sh
+set -eu
+wan=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+case "$wan" in ''|*[!a-zA-Z0-9_.:-]*) echo 'Cannot determine exit interface' >&2; exit 1;; esac
+iptables -w 10 -t nat -C POSTROUTING -s NETWORK_PLACEHOLDER -o "$wan" -j MASQUERADE 2>/dev/null || \
+    iptables -w 10 -t nat -A POSTROUTING -s NETWORK_PLACEHOLDER -o "$wan" -j MASQUERADE
+'''.replace('NETWORK_PLACEHOLDER', network)
+    unit = '''[Unit]
+Description=rjjVPN exit server NAT
+Wants=network-online.target
+After=network-online.target awg-quick@awg0.service
+Requires=awg-quick@awg0.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rjjvpn-exit-nat
+[Install]
+WantedBy=multi-user.target
+'''
+    remote.shell('test ! -e /usr/local/sbin/rjjvpn-exit-nat\ntest ! -e /etc/systemd/system/rjjvpn-exit-nat.service')
+    remote.upload(script.encode(), '/usr/local/sbin/rjjvpn-exit-nat', 0o700)
+    remote.upload(unit.encode(), '/etc/systemd/system/rjjvpn-exit-nat.service', 0o644)
+    remote.shell('systemd-analyze verify /etc/systemd/system/rjjvpn-exit-nat.service\n'
+                 'systemctl daemon-reload\n'
+                 'systemctl enable awg-quick@awg0.service rjjvpn-exit-nat.service\n'
+                 'systemctl start rjjvpn-exit-nat.service\n'
+                 'systemctl is-active --quiet awg-quick@awg0.service\n'
+                 'systemctl is-active --quiet rjjvpn-exit-nat.service', timeout=60)
+
 def apply_routing(remote, address, endpoint, tunnel_source=None, tunnel_target=None):
     routing = render_asset(asset('awg-routing.sh'), address, endpoint)
     # Policy routing needs loose reverse-path checks on the two VPN interfaces.
@@ -363,6 +397,7 @@ def main(argv=None):
         write_firewall(entry, entry_port, str(ipaddress.ip_interface(entry_address).network), is_entry=True)
         if chosen_exit['kind'] == 'native':
             write_firewall(exit_remote, exit_port, str(ipaddress.ip_interface(exit_address).network))
+            configure_exit_boot(exit_remote, str(ipaddress.ip_interface(exit_address).network))
         state['stage'] = 'link'
         state_write(run / 'state.json', state)
         peer = exit_remote.worker('peer', kind=chosen_exit['kind'], container=chosen_exit.get('container'),
