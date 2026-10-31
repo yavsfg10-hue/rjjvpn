@@ -9,11 +9,16 @@ from urllib.parse import urlsplit, parse_qs
 import dashboard
 from staff_store import StaffStore
 from pause_proxy import PauseProxy
+import vk_notifications
 
 CLI = '/root/vpn-manager.sh'
 
 class ManagerHandler(dashboard.Handler):
     def do_GET(self):
+        if urlsplit(self.path).path == '/api/vk/status':
+            if not self.guard(): return
+            try: return self.send_page(json.dumps(vk_notifications.SERVICE.status(),ensure_ascii=False),content_type='application/json; charset=utf-8')
+            except Exception: return self.send_page('Не удалось получить настройки уведомлений',503)
         if urlsplit(self.path).path == '/api/staff':
             if not self.guard(): return
             try:
@@ -30,6 +35,25 @@ class ManagerHandler(dashboard.Handler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path in ('/api/vk/settings','/api/vk/connect','/api/vk/test'):
+            if not self.guard(): return
+            if not self.valid_origin(): return self.send_page('Недопустимый источник',403)
+            if self.headers.get('Content-Type','').split(';',1)[0] != 'application/x-www-form-urlencoded': return self.send_page('Неверный формат',415)
+            try:
+                size=int(self.headers.get('Content-Length','-1'))
+                if not 0 <= size <= 8192: raise ValueError('Неверные данные')
+                form=parse_qs(self.rfile.read(size).decode('utf-8'),keep_blank_values=True)
+                if not hmac.compare_digest(form.get('csrf',[''])[0],dashboard.legacy.CSRF): return self.send_page('Неверный CSRF',403)
+                if path == '/api/vk/settings':
+                    value=form.get('enabled',['0'])[0]
+                    if value not in ('0','1'):raise ValueError('Неверное значение переключателя')
+                    vk_notifications.SERVICE.save(form.get('token',[''])[0],form.get('peer_id',[''])[0],value=='1')
+                elif path == '/api/vk/connect':vk_notifications.SERVICE.enqueue('connect')
+                else:vk_notifications.SERVICE.enqueue('test')
+                return self.send_page(json.dumps({'ok':True}),content_type='application/json; charset=utf-8')
+            except UnicodeDecodeError: return self.send_page('Неверные данные',400)
+            except ValueError as error: return self.send_page(str(error) or 'Неверные данные',400)
+            except Exception: return self.send_page('Операция уведомлений не выполнена',503)
         if path in ('/api/staff/create', '/api/staff/rename', '/api/staff/delete', '/api/staff/assign'):
             if not self.guard(): return
             if not self.valid_origin(): return self.send_page('Недопустимый источник', 403)

@@ -3,6 +3,7 @@ import json
 import subprocess
 import threading
 import time
+import vk_notifications
 
 LOCK = threading.Lock()
 LATEST = None
@@ -52,6 +53,8 @@ def sample():
         value = None
     with LOCK:
         LATEST = value
+    try: vk_notifications.SERVICE.observe_fi(value is not None)
+    except Exception: pass
 
 def current():
     with LOCK:

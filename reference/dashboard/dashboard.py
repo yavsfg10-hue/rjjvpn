@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from mfa_store import MfaStore
 from pause_proxy import PauseProxy
 import fi_metrics
+import vk_notifications
 
 BASE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('legacy', BASE / 'vpn-web.py')
@@ -507,6 +508,7 @@ if __name__ == '__main__':
     StaffStore(DB).initialize()
     threading.Thread(target=collect_forever, daemon=True).start()
     threading.Thread(target=fi_metrics.run, daemon=True).start()
+    threading.Thread(target=vk_notifications.SERVICE.run, daemon=True).start()
     import sys
     sys.modules['dashboard'] = sys.modules['__main__']
     from manager_bridge import ManagerHandler

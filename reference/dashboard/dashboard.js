@@ -83,6 +83,38 @@ const statsText=document.createElement('p'); statsText.className='muted notice';
 const chart=document.createElementNS('http://www.w3.org/2000/svg','svg'); chart.setAttribute('viewBox','0 0 600 110'); chart.setAttribute('role','img'); chart.setAttribute('aria-label','Суммарная скорость трафика за последние 30 минут'); chart.style.cssText='width:100%;max-height:150px';
 stats.append(statsTitle,statsText,chart); document.getElementById('server').before(stats);
 const statsLink=document.createElement('a'); statsLink.href='#statistics'; statsLink.textContent='Статистика'; document.querySelector('nav').append(statsLink);
+const vkSection=document.createElement('section');vkSection.className='panel';vkSection.id='vk-notifications';
+const vkHeading=document.createElement('h2');vkHeading.textContent='Уведомления VK';
+const vkHelp=document.createElement('p');vkHelp.className='muted notice';vkHelp.textContent='Доступна проверка получения метрик зарубежного VPS. Для обнаружения отказа российского сервера нужен внешний монитор.';
+const vkForm=document.createElement('form');vkForm.className='controls';
+const vkToken=document.createElement('input');vkToken.type='password';vkToken.autocomplete='new-password';vkToken.placeholder='Токен сообщества VK';vkToken.setAttribute('aria-label','Токен сообщества VK');vkToken.maxLength=4096;
+const vkPeer=document.createElement('input');vkPeer.type='text';vkPeer.inputMode='numeric';vkPeer.placeholder='peer_id получателя';vkPeer.setAttribute('aria-label','peer_id получателя');vkPeer.maxLength=20;
+const vkEnabledLabel=document.createElement('label');vkEnabledLabel.style.cssText='display:inline-flex;align-items:center;gap:8px';const vkEnabled=document.createElement('input');vkEnabled.type='checkbox';vkEnabled.setAttribute('aria-label','Включить уведомления VK');vkEnabledLabel.append(vkEnabled,document.createTextNode('Включены'));
+const vkSave=document.createElement('button');vkSave.type='submit';vkSave.textContent='Сохранить';vkForm.append(vkToken,vkPeer,vkEnabledLabel,vkSave);
+const vkActions=document.createElement('div');vkActions.className='controls';const vkConnect=document.createElement('button');vkConnect.type='button';vkConnect.textContent='Проверить подключение';const vkTest=document.createElement('button');vkTest.type='button';vkTest.textContent='Отправить тестовое сообщение';vkActions.append(vkConnect,vkTest);
+const vkMessage=document.createElement('p');vkMessage.className='notice';vkMessage.setAttribute('role','status');const vkSummary=document.createElement('p');vkSummary.className='muted notice';vkSummary.textContent='Загрузка…';
+const vkLogTitle=document.createElement('h3');vkLogTitle.textContent='Последние результаты';const vkLog=document.createElement('div');vkLog.className='muted notice';
+vkSection.append(vkHeading,vkHelp,vkForm,vkActions,vkMessage,vkSummary,vkLogTitle,vkLog);document.getElementById('server').after(vkSection);
+let vkDirty=false;vkForm.addEventListener('input',()=>{vkDirty=true});
+async function vkPost(path,fields={}){
+ const csrfResponse=await fetch('/api/csrf',{cache:'no-store'});if(csrfResponse.redirected||!csrfResponse.ok)throw Error('Сессия истекла');
+ const {csrf}=await csrfResponse.json(),body=new URLSearchParams({...fields,csrf});
+ const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+ if(response.redirected)throw Error('Сессия истекла');if(!response.ok)throw Error(await response.text());return response.json();
+}
+async function refreshVk(){
+ try{const response=await fetch('/api/vk/status',{cache:'no-store'});if(response.redirected||!response.ok)throw Error();const data=await response.json();
+  if(!vkDirty){vkPeer.value=data.peer_id||'';vkEnabled.checked=data.enabled;vkToken.placeholder=data.token_configured?'Токен сохранён; оставьте пустым, чтобы не менять':'Токен сообщества VK'}
+  vkSummary.textContent=`${data.enabled?'Уведомления включены':'Уведомления выключены'} · Последняя успешная отправка: ${data.last_success||'нет'} · Ожидают обработки: ${data.pending}. Последняя ошибка: ${data.last_error?data.last_error.time+' — '+data.last_error.message:'нет'}`;
+  vkLog.replaceChildren();if(!data.log.length){vkLog.textContent='Результатов пока нет.';return}
+  const names={alarm:'Авария метрик FI',recovery:'Восстановление метрик FI',test:'Тестовое сообщение',connect:'Проверка подключения'};
+  for(const item of data.log){const row=document.createElement('div');row.textContent=`${item.time} · ${names[item.kind]||'Операция'} · ${item.outcome==='ok'?'успешно':'ошибка'}${item.error?' — '+item.error:''}`;vkLog.append(row)}
+ }catch(error){vkSummary.textContent='Не удалось получить состояние уведомлений.'}
+}
+vkForm.addEventListener('submit',async event=>{event.preventDefault();vkSave.disabled=true;vkMessage.textContent='';try{await vkPost('/api/vk/settings',{token:vkToken.value,peer_id:vkPeer.value,enabled:vkEnabled.checked?'1':'0'});vkToken.value='';vkDirty=false;vkMessage.textContent='Настройки сохранены.';await refreshVk()}catch(error){vkMessage.textContent=error.message||'Не удалось сохранить настройки.'}finally{vkSave.disabled=false}});
+async function vkAction(path,button){button.disabled=true;try{await vkPost(path);vkMessage.textContent='Запрос поставлен в очередь; результат появится ниже.';await refreshVk()}catch(error){vkMessage.textContent=error.message||'Не удалось выполнить запрос.'}finally{button.disabled=false}}
+vkConnect.addEventListener('click',()=>vkAction('/api/vk/connect',vkConnect));vkTest.addEventListener('click',()=>vkAction('/api/vk/test',vkTest));
+refreshVk();setInterval(refreshVk,15000);
 const auditSection=document.createElement('section');auditSection.className='panel';auditSection.id='audit';const auditTitle=document.createElement('h2');auditTitle.textContent='Журнал доступа';const auditItems=document.createElement('div');auditItems.className='notice muted';auditItems.textContent='Загрузка…';auditSection.append(auditTitle,auditItems);document.getElementById('server').after(auditSection);
 const auditLink=document.createElement('a');auditLink.href='#audit';auditLink.textContent='Журнал';document.querySelector('nav').append(auditLink);
 async function refreshAudit(){try{const response=await fetch('/api/audit',{cache:'no-store'});if(!response.ok)throw Error();const items=await response.json();auditItems.replaceChildren();const names={login:'Вход',password:'Проверка пароля',start:'Настройка 2FA',confirm:'Включение 2FA',disable:'Отключение 2FA'};for(const item of items){const line=document.createElement('p');line.textContent=`${new Date(item.at*1000).toLocaleString('ru-RU')} · ${names[item.action]||'Проверка доступа'} · ${item.source} · ${item.success?'успешно':'отклонено'}`;auditItems.append(line)}if(!items.length)auditItems.textContent='Событий пока нет'}catch{auditItems.textContent='Не удалось получить журнал'}}
