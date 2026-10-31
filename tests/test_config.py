@@ -32,6 +32,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config[0][1]['Table'], 'off')
         self.assertEqual(config[0][1]['HeaderProtectionKey'], KEY)
         self.assertEqual(config[1][1]['PresharedKey'], KEY)
+        self.assertEqual(config[1][1]['PersistentKeepalive'], '25')
 
     def test_tunnel_rejects_executable_hooks(self):
         with self.assertRaises(ValueError):

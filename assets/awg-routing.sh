@@ -48,29 +48,27 @@ if [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo 1)" = "
     echo "WARN: на сервере включён IPv6 - IPv6-трафик пойдёт мимо каскада. Отключи IPv6 (установщик: --disallow-ipv6)." >&2
 fi
 
-# 1) Обновить список RU-сетей. Источники по порядку: ipdeny (актуальный) -> снимок в репозитории
-#    (если ipdeny недоступен) -> уже лежащий локальный список. Рабочий файл заменяем только при
-#    успешной непустой загрузке, поэтому сорванная закачка не обнулит прежний список.
-fetch_ru_zone() {                                # $1 = URL; качает и ПРОВЕРЯЕТ содержимое, 0 при успехе
-    # Таймауты обязательны: скрипт запускается юнитом при загрузке, а у юнита ограничено время.
-    # Без них зависшая закачка съела бы весь бюджет, и systemd убил бы юнит до применения правил.
-    # --retry-max-time ограничивает СУММУ попыток, иначе три повтора по 30 с дают 93 с на один URL.
+# 1) При загрузке используем проверенный локальный список; при его отсутствии загружаем
+#    ipdeny или резервный снимок. Периодическое обновление выполняется отдельным заданием.
+#    Рабочий файл заменяем только после проверки загруженного списка.
+valid_ru_zone() {                              # $1 = existing file
+    [ -f "$1" ] || return 1
+    local valid total
+    valid=$(grep -cE '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$' "$1" || true)
+    total=$(grep -c '[^[:space:]]' "$1" || true)
+    [ "$valid" -ge 1000 ] && [ "$valid" -le 50000 ] && [ "$valid" -eq "$total" ]
+}
+fetch_ru_zone() {
     curl -fsS --retry 2 --retry-max-time 45 --connect-timeout 10 --max-time 30 \
         -o "$RU_ZONE.tmp" "$1" || return 1
-    # 🔴 Проверять надо СОДЕРЖИМОЕ, а не только непустоту. curl -f отсекает только код >= 400,
-    # поэтому заглушка провайдера, страница DPI или капча, отданные с кодом 200, прошли бы как
-    # валидный список, затёрли рабочий файл и сломали деление до ручного вмешательства.
-    local valid total
-    valid=$(grep -cE '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$' "$RU_ZONE.tmp" || true)
-    # Считаем НЕПУСТЫЕ строки, а не все: иначе отсутствие завершающего перевода строки или
-    # пустая строка в конце отвергали бы годный список, хотя загрузчик ниже их спокойно терпит.
-    total=$(grep -c '[^[:space:]]' "$RU_ZONE.tmp" || true)
-    if [ "$valid" -lt 1000 ] || [ "$valid" -ne "$total" ]; then
-        echo "WARN: $1 отдал не список RU-сетей (валидных строк $valid из $total) - не беру" >&2
+    if ! valid_ru_zone "$RU_ZONE.tmp"; then
+        echo "WARN: источник отдал некорректный список RU-сетей - не беру" >&2
         return 1
     fi
 }
-if fetch_ru_zone "$RU_ZONE_URL"; then
+if valid_ru_zone "$RU_ZONE"; then
+    echo "Использую сохранённый список RU-сетей; плановое обновление выполняется отдельно"
+elif fetch_ru_zone "$RU_ZONE_URL"; then
     mv -f "$RU_ZONE.tmp" "$RU_ZONE"
 elif fetch_ru_zone "$RU_ZONE_FALLBACK_URL"; then
     mv -f "$RU_ZONE.tmp" "$RU_ZONE"
@@ -79,7 +77,7 @@ else
     echo "WARN: не удалось скачать список ни с ipdeny, ни из репозитория - использую прежний локальный" >&2
 fi
 # Без списка не продолжаем: пустой ipset отправит ВЕСЬ трафик за границу (деление молча сломается).
-[ -s "$RU_ZONE" ] || { echo "ERROR: список RU-сетей пуст и нигде не найден - прерываюсь, чтобы не сломать деление" >&2; exit 1; }
+valid_ru_zone "$RU_ZONE" || { echo "ERROR: допустимый список RU-сетей отсутствует - маршрутизация не включена" >&2; exit 1; }
 
 # 2) Загрузить RU-сети в ipset через временный сет (атомарная замена, без "пустого окна").
 ipset create ru hash:net -exist
@@ -134,6 +132,12 @@ iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -m set --match-set 
     || iptables -t mangle -I PREROUTING 1 -i awg0 -s "$CLIENT_SUBNET" -m set --match-set ru dst -j RETURN
 iptables -t mangle -C PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK" 2>/dev/null \
     || iptables -t mangle -A PREROUTING -i awg0 -s "$CLIENT_SUBNET" -j MARK --set-mark "$FWMARK"
+
+# Восстановить только правила пересылки клиентской сети через межсерверный туннель.
+iptables -C FORWARD -i awg0 -o "$AWG1_IF" -s "$CLIENT_SUBNET" -j ACCEPT 2>/dev/null \
+    || iptables -A FORWARD -i awg0 -o "$AWG1_IF" -s "$CLIENT_SUBNET" -j ACCEPT
+iptables -C FORWARD -i "$AWG1_IF" -o awg0 -d "$CLIENT_SUBNET" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null \
+    || iptables -A FORWARD -i "$AWG1_IF" -o awg0 -d "$CLIENT_SUBNET" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
 # 6) NAT для трафика клиентов, уходящего на выход через awg1 (для прямого RU NAT -o WAN уже есть от установщика).
 iptables -t nat -C POSTROUTING -s "$CLIENT_SUBNET" -o "$AWG1_IF" -j MASQUERADE 2>/dev/null \

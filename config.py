@@ -73,6 +73,7 @@ def tunnel_config(text, expected_exit):
     interface.pop('DNS', None)
     interface['Table'] = 'off'
     peer['AllowedIPs'] = '0.0.0.0/0, ::/0'
+    peer['PersistentKeepalive'] = '25'
     interface.setdefault('MTU', '1280')
     return '\n\n'.join('[' + name + ']\n' + '\n'.join(k + ' = ' + v for k, v in values.items()) for name, values in sections) + '\n'
 

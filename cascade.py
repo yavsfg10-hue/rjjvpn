@@ -225,16 +225,38 @@ WantedBy=multi-user.target
                  'systemctl is-active --quiet rjjvpn-exit-nat.service', timeout=60)
 
 def apply_routing(remote, address, endpoint, tunnel_source=None, tunnel_target=None):
-    routing = render_asset(asset('awg-routing.sh'), address, endpoint)
-    # Policy routing needs loose reverse-path checks on the two VPN interfaces.
-    # --no-tweaks intentionally does not apply the upstream global sysctl tuning.
-    routing = routing.replace('set -euo pipefail',
-        'set -euo pipefail\nsysctl -qw net.ipv4.conf.awg0.rp_filter=2 net.ipv4.conf.awg1.rp_filter=2', 1)
-    if tunnel_source is not None and tunnel_target is not None:
+    client_subnet = str(ipaddress.IPv4Interface(address).network)
+    if not ipaddress.IPv4Network(client_subnet).is_private:
+        raise ValueError('Подсеть клиентов должна быть частной')
+    if (tunnel_source is None) != (tunnel_target is None):
+        raise ValueError('Укажите оба адреса туннеля мониторинга')
+    if tunnel_source is not None:
         source = str(ipaddress.IPv4Address(tunnel_source))
         target = str(ipaddress.IPv4Address(tunnel_target))
         if not ipaddress.IPv4Address(source).is_private or not ipaddress.IPv4Address(target).is_private:
             raise ValueError('Адреса туннеля должны быть частными')
+    routing = render_asset(asset('awg-routing.sh'), address, endpoint)
+    remote.shell('test ! -e /root/awg/entry-boot-guard.py\n'
+                 'test ! -e /etc/systemd/system/rjjvpn-entry-boot-guard.service\n'
+                 'test ! -e /etc/systemd/system/awg-quick@awg0.service.d/10-rjjvpn-boot-guard.conf')
+    remote.upload(asset('entry-boot-guard.py').encode(), '/root/awg/entry-boot-guard.py', 0o700)
+    guard_unit = f'''[Unit]
+Description=rjjVPN fail-closed guard until routing is ready
+Before=awg-quick@awg0.service
+After=local-fs.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /root/awg/entry-boot-guard.py ensure {client_subnet}
+'''
+    remote.upload(guard_unit.encode(), '/etc/systemd/system/rjjvpn-entry-boot-guard.service', 0o644)
+    dropin = '[Unit]\nRequires=rjjvpn-entry-boot-guard.service\nAfter=rjjvpn-entry-boot-guard.service\n'
+    remote.upload(dropin.encode(), '/etc/systemd/system/awg-quick@awg0.service.d/10-rjjvpn-boot-guard.conf', 0o644)
+    # Policy routing needs loose reverse-path checks on the two VPN interfaces.
+    # --no-tweaks intentionally does not apply the upstream global sysctl tuning.
+    routing = routing.replace('set -euo pipefail',
+        'set -euo pipefail\nsysctl -qw net.ipv4.conf.awg0.rp_filter=2 net.ipv4.conf.awg1.rp_filter=2', 1)
+    if tunnel_source is not None:
         routing += f'''\n# A narrowly scoped route lets the panel reach SSH on the exit VPS inside awg1.
 existing=$(ip -4 route show exact {target}/32)
 expected="{target} dev awg1 scope link src {source}"
@@ -243,6 +265,8 @@ if [ -n "$existing" ] && [ "$existing" != "$expected" ]; then
 fi
 ip -4 route replace {target}/32 dev awg1 src {source}
 '''
+    # Keep the boot guard until every routing and monitoring step succeeded.
+    routing += '\npython3 /root/awg/entry-boot-guard.py release ' + shlex.quote(client_subnet) + '\n'
     remote.upload(routing.encode(), '/root/awg/awg-routing.sh', 0o700)
     unit = '''[Unit]
 Description=AmneziaWG cascade routing
@@ -252,6 +276,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+TimeoutStartSec=300
 ExecStart=/root/awg/awg-routing.sh
 [Install]
 WantedBy=multi-user.target
@@ -261,6 +286,8 @@ WantedBy=multi-user.target
     remote.upload(b'0 5 * * 1 root /usr/bin/python3 /root/awg/ru-refresh.py >>/root/awg/ru-refresh.log 2>&1\n', '/etc/cron.d/awg-routing-refresh', 0o644)
     remote.shell('bash -n /root/awg/awg-routing.sh\n'
                  'systemctl daemon-reload\n'
+                 'systemd-analyze verify awg-quick@awg0.service awg-routing.service\n'
+                 'systemctl enable awg-quick@awg0.service\n'
                  'systemctl enable --now awg-quick@awg1 awg-routing >/root/cascade-setup/routing.log 2>&1', timeout=180)
     # Client DNS is an ordinary external resolver; no DNS listener or interception.
     remote.shell("printf '\nexport CLIENT_DNS=%s\n' 1.1.1.1 >> /root/awg/awgsetup_cfg.init")
@@ -272,7 +299,8 @@ def verify(remote, address, endpoint):
                                "ip -4 rule show\n", timeout=30)
     count = re.search(r'Number of entries:\s*(\d+)', output)
     drop = re.search(r'^\s*10001:\s+.*fwmark 0x1(?:/0x1)?\s+unreachable', output, re.MULTILINE)
-    if output.splitlines()[:3] != ['active'] * 3 or 'dev awg1 table 100' not in output or not count or int(count.group(1)) < 1000 or not drop:
+    guard_still_active = re.search(r'^\s*9999:', output, re.MULTILINE)
+    if output.splitlines()[:3] != ['active'] * 3 or 'dev awg1 table 100' not in output or not count or int(count.group(1)) < 1000 or not drop or guard_still_active:
         raise RemoteError('Проверка каскада не прошла; настройки оставлены для диагностики')
     return output
 
@@ -298,7 +326,7 @@ def main(argv=None):
         import paramiko  # noqa: F401
     except ImportError:
         parser.error('Установите зависимости: python -m pip install -r requirements.txt')
-    for name in ('install_amneziawg.sh', 'awg-routing.sh', 'ru-refresh.py'):
+    for name in ('install_amneziawg.sh', 'awg-routing.sh', 'ru-refresh.py', 'entry-boot-guard.py'):
         asset(name)
     saved = json.loads((args.resume / 'state.json').read_text(encoding='utf-8')) if args.resume else {}
     run = args.resume or BASE / 'runs' / (time.strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6])

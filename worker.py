@@ -97,7 +97,7 @@ def inventory():
                 installations=installs, used_ports=used_ports, services=known_services,
                 existing_awg1=pathlib.Path('/etc/amnezia/amneziawg/awg1.conf').exists(),
                 routing_conflict=bool(table100 or re.search(r'fwmark 0x1(?:\s|/)', mark_rules)
-                                      or re.search(r'^\s*(?:10000|10001):', mark_rules, re.MULTILINE)
+                                      or re.search(r'^\s*(?:9999|10000|10001):', mark_rules, re.MULTILINE)
                                       or custom_routing),
                 ipv6_disabled=ipv6_disabled,
                 managed_run=owner_path.exists(), owner_run_id=owner_id)
