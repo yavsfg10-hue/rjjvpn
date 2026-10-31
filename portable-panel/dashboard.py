@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import unicodedata
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
@@ -78,6 +79,18 @@ def session_valid(token, touch=False):
         if touch:
             SESSIONS[token] = (now, item[1], item[2])
         return True
+
+def config_download_header(name):
+    """Safe, portable attachment name; never place raw user input in headers."""
+    name = unicodedata.normalize('NFC', name if isinstance(name, str) else '')
+    name = ''.join(c if (c.isalnum() or c in ' _-.') and not unicodedata.category(c).startswith('C') else '_' for c in name)
+    name = name.strip(' .')[:80].rstrip(' .')
+    if not name: name = 'client'
+    if name.split('.', 1)[0].upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))}:
+        name = '_' + name
+    filename = name + '.conf'
+    ascii_name = ''.join(c if c.isascii() and (c.isalnum() or c in ' _-.') else '_' for c in name).strip(' .') or 'client'
+    return f'attachment; filename="{ascii_name}.conf"; filename*=UTF-8\'\'{quote(filename, safe="")}'
 
 def cpu_usage():
     global CPU_PREVIOUS
@@ -349,7 +362,8 @@ class Handler(legacy.Handler):
                     return self.send_page(qr.stdout, content_type='image/png')
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/octet-stream')
-                self.send_header('Content-Disposition', 'attachment; filename="rjjvpn.conf"')
+                name = record.get('name') if record and record.get('state') == 'enabled' else (config[0] if config else None)
+                self.send_header('Content-Disposition', config_download_header(name))
                 self.send_header('Cache-Control', 'no-store, private')
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Content-Length', str(len(data)))
