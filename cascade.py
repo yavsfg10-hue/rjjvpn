@@ -305,7 +305,7 @@ def verify(remote, address, endpoint):
     return output
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Мастер каскада: РФ → зарубежный VPS по списку российских IPv4-сетей')
+    parser = argparse.ArgumentParser(description='Мастер каскада: входной сервер → выходной сервер по списку российских IPv4-сетей')
     parser.add_argument('--check', action='store_true', help='только диагностика и план, без установки VPN')
     parser.add_argument('--resume', type=Path, help='папка предыдущего запуска с state.json')
     parser.add_argument('--experimental-install', action='store_true', help='только для чистых тестовых VPS')
@@ -334,8 +334,8 @@ def main(argv=None):
     run_id = saved.get('run_id', uuid.uuid4().hex[:12])
     print('Пароли вводятся скрыто, не сохраняются. Для не-root нужен sudo с тем же паролем.')
     print('Результаты и состояние:', run)
-    entry_spec, entry_password = ask_host('РОССИЙСКИЙ VPS', saved.get('entry'))
-    exit_spec, exit_password = ask_host('ЗАРУБЕЖНЫЙ VPS', saved.get('exit'))
+    entry_spec, entry_password = ask_host('ВХОДНОЙ СЕРВЕР', saved.get('entry'))
+    exit_spec, exit_password = ask_host('ВЫХОДНОЙ СЕРВЕР', saved.get('exit'))
     if entry_spec['host'] == exit_spec['host']:
         raise ValueError('Нужны два разных VPS')
     known_hosts = BASE / 'known_hosts'
@@ -345,7 +345,7 @@ def main(argv=None):
     state_write(run / 'state.json', state)
     try:
         inventories = []
-        for remote, spec, label in ((entry, entry_spec, 'РФ'), (exit_remote, exit_spec, 'Заграница')):
+        for remote, spec, label in ((entry, entry_spec, 'Вход'), (exit_remote, exit_spec, 'Выход')):
             remote.connect()
             remote.shell('test "$(id -u)" = 0\ncommand -v python3 >/dev/null')
             install_worker(remote)
@@ -357,14 +357,14 @@ def main(argv=None):
             print('  Контейнеры:', ', '.join(inv['containers']) or 'нет')
         einv, xinv = inventories
         if not args.check:
-            for inv, label in ((einv, 'РФ'), (xinv, 'Выход')):
+            for inv, label in ((einv, 'Вход'), (xinv, 'Выход')):
                 if inv['installations'] or inv['containers'] or inv['services'] or inv['existing_awg1'] or inv['routing_conflict'] or inv['managed_run'] or inv.get('occupied_paths'):
                     raise ValueError(label + ': обнаружены существующие VPN, службы, контейнеры или файлы; установка разрешена только на чистые тестовые VPS')
         existing_entry = native(einv)
         chosen_exit = saved.get('chosen_exit') or select_exit(xinv)
         owned_entry = einv.get('owner_run_id') == run_id
         if einv['existing_awg1'] and not owned_entry:
-            raise ValueError('На входе уже есть awg1. Этот каскад не перезаписываем. Используйте отдельные VPS или прежний --resume.')
+            raise ValueError('На входе уже есть awg1. Этот каскад не перезаписываем. Используйте отдельные чистые VPS.')
         if einv['routing_conflict'] and not owned_entry:
             raise ValueError('Таблица маршрутизации 100 или метка 0x1 уже используется; существующие правила не перезаписываем')
         if chosen_exit and chosen_exit['kind'] != 'native':
@@ -392,9 +392,10 @@ def main(argv=None):
         state_write(run / 'state.json', state)
         print('\nПЛАН:')
         print(f"  Вход {entry.host}:{entry_port}, подсеть {entry_address}, AWG {protocol}.")
-        print('  РФ: ' + ('использовать нативную установку' if existing_entry else 'добавить отдельную нативную установку; существующие Docker-контейнеры сохраняются'))
-        print('  Заграница: ' + ('добавить отдельного клиента в ' + chosen_exit['kind'] if chosen_exit else 'установить AmneziaWG'))
-        print('  Российские IPv4-сети → РФ; остальное → зарубежный VPS.')
+        print(f"  Выход {exit_remote.host}:{exit_port}.")
+        print('  Вход: ' + ('использовать нативную установку' if existing_entry else 'добавить отдельную нативную установку; существующие Docker-контейнеры сохраняются'))
+        print('  Выход: ' + ('добавить отдельного клиента в ' + chosen_exit['kind'] if chosen_exit else 'установить AmneziaWG'))
+        print('  Российские IPv4-сети → входной сервер; остальное → выходной сервер.')
         print('  DNS-перехват и сбор IP доменов не устанавливаются; для клиентов используется внешний DNS.')
         if not existing_entry or not chosen_exit:
             print('  Установка модулей обновляет пакеты, отключает IPv6 хоста и перезагружает затронутый VPS до двух раз.')
@@ -472,7 +473,7 @@ def main(argv=None):
         print('Панель внутри VPN:', panel_url)
         print('Импортируйте в приложение с поддержкой AWG ' + protocol + '.')
         print('Профиль использует внешний DNS 1.1.1.1 без перехвата DNS.')
-        print('После подключения устройства проверьте зарубежный IP и российский выход по инструкции README.')
+        print('После подключения устройства проверьте оба маршрута по инструкции README.')
     finally:
         entry.close()
         exit_remote.close()

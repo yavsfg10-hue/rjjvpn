@@ -1,6 +1,7 @@
 import importlib.util
 import pathlib
 import tempfile
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -44,6 +45,26 @@ class DashboardTests(unittest.TestCase):
                 state['key1']['transfer'] = ['7', '9']
                 last = dashboard.snapshot()['users'][0]
                 self.assertEqual((last['from_client'], last['to_client']), (137, 239))
+
+    def test_rollup_survives_restart_and_retention(self):
+        now = 1800000000
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE samples(at INTEGER, received INTEGER, sent INTEGER)')
+            db.executemany('INSERT INTO samples VALUES(?,?,?)', [
+                (now - 40 * 86400, 50, 90), (now, 4, 5), (now, 10, 20)])
+            dashboard.init_traffic(db, now)
+            periods, first, history = dashboard.traffic_report(db, now, (16, 5))
+            self.assertEqual(periods['observed'], {'from_client': 80, 'to_client': 120})
+            self.assertEqual(periods['seven_days'], {'from_client': 30, 'to_client': 30})
+            self.assertEqual(history, [{'at': now, 'from_rate': 1, 'to_rate': 1}])
+            later = now + 32 * 86400
+            dashboard.init_traffic(db, later)
+            periods, first, history = dashboard.traffic_report(db, later, None)
+            self.assertEqual(first, now - 40 * 86400)
+            self.assertEqual(periods['observed'], {'from_client': 80, 'to_client': 120})
+            self.assertEqual(periods['thirty_days'], {'from_client': 0, 'to_client': 0})
+            self.assertEqual(history, [])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM traffic_tick_v1').fetchone()[0], 0)
 
 if __name__ == '__main__':
     unittest.main()

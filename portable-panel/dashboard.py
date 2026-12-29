@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only dashboard; the existing manager remains untouched."""
+import copy
 import importlib.util
 import ipaddress
 import re
@@ -207,6 +208,8 @@ def snapshot():
         db.execute('BEGIN IMMEDIATE')
         db.execute('CREATE TABLE IF NOT EXISTS peers (public_key TEXT PRIMARY KEY, received INTEGER NOT NULL, sent INTEGER NOT NULL, total_received INTEGER NOT NULL, total_sent INTEGER NOT NULL, sampled_at INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS samples (public_key TEXT NOT NULL, at INTEGER NOT NULL, received INTEGER NOT NULL, sent INTEGER NOT NULL, handshake INTEGER NOT NULL)')
+        init_traffic(db, now)
+        delta = None
         for key, value in peers.items():
             transfer = value.get('transfer', ['0', '0'])
             received, sent = int(transfer[0]), int(transfer[1])
@@ -221,16 +224,13 @@ def snapshot():
             db.execute('INSERT OR REPLACE INTO peers VALUES (?,?,?,?,?,?)', (key, received, sent, total_received, total_sent, now))
             handshake = int(value.get('latest-handshakes', ['0'])[0])
             if row and (dr or ds or handshake):
-                db.execute('INSERT INTO samples VALUES (?,?,?,?,?)', (key, now, dr, ds, handshake))
+                if delta is None:
+                    delta = [0, 0]
+                delta[0] += dr
+                delta[1] += ds
             elapsed = now - row[4] if row else 0
             users.append({'name': names.get(key, 'Неизвестный клиент'), 'key': key, 'config_available': key in names, 'ip': ', '.join(value.get('allowed-ips', [])), 'handshake': handshake, 'active': bool(handshake and 0 <= now-handshake <= 180), 'from_client': total_received, 'to_client': total_sent, 'from_rate': dr / elapsed if elapsed > 0 else None, 'to_rate': ds / elapsed if elapsed > 0 else None})
-        periods = {}
-        midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-        for label, since in [('today', midnight), ('seven_days', now - 7 * 86400), ('thirty_days', now - 30 * 86400), ('observed', 0)]:
-            r, s = db.execute('SELECT COALESCE(SUM(received),0),COALESCE(SUM(sent),0) FROM samples WHERE at >= ?', (since,)).fetchone()
-            periods[label] = {'from_client': r, 'to_client': s}
-        first_sample = db.execute('SELECT MIN(at) FROM samples').fetchone()[0]
-        speed_history = [{'at': bucket * 30, 'from_rate': received / 30, 'to_rate': sent / 30} for bucket, received, sent in db.execute('SELECT CAST(at / 30 AS INTEGER), SUM(received), SUM(sent) FROM samples WHERE at >= ? GROUP BY CAST(at / 30 AS INTEGER) ORDER BY 1', (now - 1800,))]
+        periods, first_sample, speed_history = traffic_report(db, now, delta)
     last, uplink_state = uplink_status(now)
     def link_up(name):
         try: return bool(int(pathlib.Path('/sys/class/net', name, 'flags').read_text().strip(), 16) & 1)
@@ -259,11 +259,61 @@ def snapshot():
     fi = fi_metrics.current()
     return {'fi_server': fi['metrics'] if fi else None, 'fi_server_details': fi['details'] if fi else None, 'server_details': {'memory_total': mem_total, 'memory_used': mem_used, 'swap_total': swap_total, 'swap_used': swap_used, 'disk_total': disk_total, 'disk_used': disk_bytes}, 'users': users, 'sampled_at': now, 'uplink_handshake': last, 'uplink_state': uplink_state, 'interfaces': {'awg0': link_up('awg0'), 'awg1': link_up('awg1')}, 'server': {'cpu_pct': cpu_usage(), 'memory_pct': memory, 'disk_pct': disk_used, 'uptime_seconds': uptime, 'load_1m': load}, 'periods': periods, 'first_sample': first_sample, 'speed_history': speed_history}
 
+
+def init_traffic(db, now):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='traffic_total_v1'").fetchone():
+        return
+    db.execute("CREATE TABLE traffic_tick_v1(at INTEGER PRIMARY KEY, rx INTEGER NOT NULL, tx INTEGER NOT NULL)")
+    db.execute("CREATE TABLE traffic_total_v1(id INTEGER PRIMARY KEY, first_at INTEGER, rx INTEGER NOT NULL, tx INTEGER NOT NULL)")
+    db.execute("INSERT INTO traffic_total_v1 SELECT 1, MIN(at), COALESCE(SUM(received),0), COALESCE(SUM(sent),0) FROM samples")
+    db.execute("INSERT INTO traffic_tick_v1 SELECT at,SUM(received),SUM(sent) FROM samples WHERE at>=? GROUP BY at", (now-31*86400,))
+
+def traffic_report(db, now, delta):
+    if delta is not None:
+        rx, tx = delta
+        db.execute("UPDATE traffic_total_v1 SET first_at=MIN(COALESCE(first_at,?),?),rx=rx+?,tx=tx+? WHERE id=1", (now, now, rx, tx))
+        db.execute("INSERT INTO traffic_tick_v1 VALUES(?,?,?) ON CONFLICT(at) DO UPDATE SET rx=rx+excluded.rx, tx=tx+excluded.tx", (now, rx, tx))
+    db.execute("DELETE FROM traffic_tick_v1 WHERE at<?", (now-31*86400,))
+    first, rx, tx = db.execute("SELECT first_at,rx,tx FROM traffic_total_v1 WHERE id=1").fetchone()
+    periods = {'observed': {'from_client':rx,'to_client':tx}}
+    midnight = int(time.mktime(time.localtime(now)[:3] + (0,0,0,0,0,-1)))
+    for label, since in [('today',midnight),('seven_days',now-604800),('thirty_days',now-2592000)]:
+        r,s = db.execute("SELECT COALESCE(SUM(rx),0),COALESCE(SUM(tx),0) FROM traffic_tick_v1 WHERE at>=?", (since,)).fetchone()
+        periods[label] = {'from_client':r, 'to_client':s}
+    history = [{'at':b*30,'from_rate':r/30,'to_rate':s/30} for b,r,s in db.execute("SELECT at/30,SUM(rx),SUM(tx) FROM traffic_tick_v1 WHERE at>=? GROUP BY 1 ORDER BY 1", (now-1800,))]
+    return periods, first, history
+
+_status_lock = threading.Lock()
+_status_ready = threading.Event()
+_status_value = None
+_status_time = 0.0
+_last_view = -100.0
+
+def cached_status():
+    global _last_view
+    _last_view = time.monotonic()
+    if not _status_ready.wait(5):
+        raise ValueError('statistics warming up')
+    with _status_lock:
+        if time.monotonic() - _status_time > 65:
+            raise ValueError('stale statistics')
+        return copy.deepcopy(_status_value)
+
 def collect_forever():
+    global _status_value, _status_time
     while True:
-        try: snapshot()
-        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError): pass
-        time.sleep(30)
+        started = time.monotonic()
+        try:
+            value = snapshot()
+            with _status_lock:
+                _status_value, _status_time = value, time.monotonic()
+                _status_ready.set()
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, KeyError, TypeError) as err:
+            print('statistics collection failed:', type(err).__name__, flush=True)
+        while time.monotonic()-started < (8 if time.monotonic()-_last_view < 18 else 30):
+            time.sleep(1)
+        time.sleep(0.1)
+
 
 class Handler(legacy.Handler):
     def session_token(self):
@@ -315,7 +365,7 @@ class Handler(legacy.Handler):
         if not self.guard(): return
         if path == '/api/status':
             try:
-                data=snapshot()
+                data=cached_status()
                 deleter=getattr(self.server,'delete_manager',None)
                 for user in data['users']:
                     user['removable']=bool(deleter is not None and deleter.can_delete(user['key']))
