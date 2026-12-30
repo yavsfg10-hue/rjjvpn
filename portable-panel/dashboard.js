@@ -148,7 +148,7 @@ for(const [name,placeholder,autocomplete] of [['old','Текущий парол�
 const changeButton=document.createElement('button');changeButton.type='submit';changeButton.textContent='Изменить пароль';passwordForm.append(changeButton);const passwordMessage=document.createElement('p');passwordMessage.className='notice';passwordMessage.setAttribute('role','status');settings.append(settingsTitle,passwordForm,passwordMessage);document.getElementById('server').after(settings);
 const settingsLink=document.createElement('a');settingsLink.href='#settings';settingsLink.textContent='Настройки';document.querySelector('nav').append(settingsLink);
 async function setupCreateForm(){
-  try{const statusResponse=await fetch('/api/manager/status',{cache:'no-store'});if(!statusResponse.ok)return;const managerStatus=await statusResponse.json();deletionAvailable=managerStatus.can_delete===true;if(latest)renderUsers(latest);if(managerStatus.enabled!==true)return;
+  try{const statusResponse=await fetch('/api/manager/status',{cache:'no-store'});if(!statusResponse.ok)return;const managerStatus=await statusResponse.json();deletionAvailable=managerStatus.can_delete===true;if(latest)renderUsers(latest);syncCard();if(managerStatus.enabled!==true)return;
     const section=document.createElement('section');section.className='panel';const title=document.createElement('h2');title.textContent='Создать клиента';const form=document.createElement('form');form.className='controls';
     const name=input('name','Имя клиента (латиница)');name.maxLength=32;name.pattern='[A-Za-z][A-Za-z0-9_-]{0,31}';name.title='Начните с латинской буквы; используйте латинские буквы, цифры, _ и - (до 32 символов).';
     form.append(name);submit(form,'Создать');const hint=document.createElement('p');hint.className='muted notice';hint.textContent='Укажите техническое имя латиницей: первая буква, затем буквы, цифры, _ или -.';const message=document.createElement('p');message.className='notice';message.setAttribute('role','status');section.append(title,hint,form,message);ui('#createBox').append(section);ui('#add').hidden=current>1;
@@ -167,7 +167,6 @@ async function mfaRefresh(){try{const response=await fetch('/api/mfa/status',{ca
 setup.addEventListener('submit',async e=>{e.preventDefault();mfaFeedback.textContent='';try{const data=await mfaPost('/api/mfa/start',setup);setup.reset();mfaSecret.textContent='Ключ для ручного ввода: '+data.secret;mfaQr.src='/api/mfa/qr';enrollment.hidden=false;mfaFeedback.textContent='Добавьте ключ в приложение и введите его код. После включения дождитесь следующего кода для входа.'}catch(err){mfaFeedback.textContent=err.message}});
 confirmMfa.addEventListener('submit',async e=>{e.preventDefault();mfaFeedback.textContent='';try{await mfaPost('/api/mfa/confirm',confirmMfa);location.href='/login'}catch(err){mfaFeedback.textContent=err.message}});
 disableMfa.addEventListener('submit',async e=>{e.preventDefault();mfaFeedback.textContent='';try{await mfaPost('/api/mfa/disable',disableMfa);location.href='/login'}catch(err){mfaFeedback.textContent=err.message}});mfaRefresh();
-const actionsHeader=document.createElement('th'); actionsHeader.textContent='Конфигурация'; document.querySelector('thead tr').append(actionsHeader);
 const dialog=document.createElement('dialog'); dialog.style.cssText='border:1px solid #445675;border-radius:16px;background:#101a2a;color:white;max-width:min(90vw,400px);padding:20px';
 const qrTitle=document.createElement('h2'); qrTitle.textContent='QR конфигурации'; const qrImage=document.createElement('img'); qrImage.alt='QR-код конфигурации'; qrImage.style.cssText='display:block;width:100%;background:white;padding:12px';
 const qrSave=document.createElement('a'); qrSave.textContent='Скачать PNG'; qrSave.download='rjjvpn-qr.png'; qrSave.style.cssText='display:inline-block;color:#9cbbff;margin:15px 20px 0 0';
@@ -179,38 +178,6 @@ const usersCount=document.createElement('span');usersCount.className='muted noti
 const usersMore=document.createElement('button');usersMore.type='button';usersMore.textContent='Показать ещё 20';usersMore.addEventListener('click',()=>{usersVisible+=usersPageSize;if(latest)renderUsers(latest)});
 const usersCollapse=document.createElement('button');usersCollapse.type='button';usersCollapse.textContent='Свернуть';usersCollapse.addEventListener('click',()=>{usersVisible=usersPageSize;if(latest)renderUsers(latest)});
 usersPagination.append(usersCount,usersMore,usersCollapse);document.querySelector('#clients .tablewrap').after(usersPagination);
-const changing = new Set();
-function addDeviceActions(container,user){
-  const controls=el('div','controls');
-  for(const [op,label] of [[user.paused?'resume':'pause', user.paused?'Возобновить':'Пауза'],['delete','Удалить']]){
-    const button=action(label,async()=>{
-      if(changing.has(user.key))return;
-      if(op==='delete'&&!confirm('Удалить «'+user.name+'» ('+user.ip+')? Старый профиль перестанет работать.'))return;
-      changing.add(user.key);
-      for(const b of controls.children)b.disabled=true;
-      try{
-        const token=await fetch('/api/csrf',{cache:'no-store'});
-        if(!token.ok||token.redirected)throw Error('Войдите в панель заново');
-        const {csrf}=await token.json();
-        const response=await fetch('/api/users/'+op,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({key:user.key,csrf})});
-        if(response.redirected)throw Error('Войдите в панель заново');
-        if(!response.ok)throw Error(await response.text());
-        const result=await response.json();
-        if(!result.ok)throw Error('Изменение не подтверждено');
-        deviceMessage.textContent=result.warning||user.name+' · '+({pause:'доступ приостановлен',resume:'доступ восстановлен',delete:'профиль удалён'})[op];
-
-      }catch(error){deviceMessage.textContent=error.message}
-      finally{
-        await refresh();
-        changing.delete(user.key);
-        if(latest)renderUsers(latest);
-      }
-    });
-    button.disabled=changing.has(user.key)||(op==='resume'&&!!user.limits?.reason);
-    controls.append(button);
-  }
-  container.append(controls);
-}
 const limitBox=el('dialog','limit-box');
 const limitCss=el('style');
 limitCss.textContent=`
@@ -244,7 +211,7 @@ function limitSummary(user){
   if(info.failed)block.append(el('div','notice','Не удалось изменить доступ. Повторяем попытку.'));
   return block;
 }
-function editLimits(user){
+function editLimits(user,container=null){
   const info=user.limits||{}, form=el('form'), cap=el('input'), cycle=el('select'), expiry=el('input'), reset=el('input');
   const message=el('div','notice'), buttons=el('div','controls');
   message.setAttribute('role','status');
@@ -276,7 +243,7 @@ function editLimits(user){
   field('Доступ до · местное время',expiry);
   form.append(el('p','muted','Пустые поля снимают ограничения. При превышении доступ приостанавливается. После продления автоматическая пауза снимается.'));
   const save=el('button','primary','Сохранить');save.type='submit';
-  buttons.append(save,action('Отмена',()=>limitBox.close()));
+  buttons.append(save,action('Отмена',()=>{if(container){container.replaceChildren();selectPane(false)}else limitBox.close()}));
   form.append(message,buttons);
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -294,26 +261,188 @@ function editLimits(user){
       if(response.redirected)throw Error('Войдите заново');
       if(!response.ok)throw Error(await response.text());
       if(!(await response.json()).ok)throw Error('Сохранение не подтверждено');
-      limitBox.close();
+      if(container){
+        if(selectedKey===user.key){container.replaceChildren();selectPane(false);cardFeedback.style.color='var(--green)';cardFeedback.textContent='Ограничения обновлены'}
+      }else limitBox.close();
       deviceMessage.textContent=user.name+' · Ограничения обновлены';
       await refresh();if(latest)renderUsers(latest);
     }catch(error){message.textContent=error.message}
     finally{save.disabled=false}
   };
+  if(container){container.replaceChildren(limitSummary(user),form);return}
   limitBox.replaceChildren(el('h2','','Ограничения · '+user.name),limitSummary(user),form);
   limitBox.showModal();
 }
 function limitButton(user){
   return action('Лимиты и срок',()=>editLimits(latest?.find(u=>u.key===user.key)||user));
 }
+const card=el('dialog','device-card limit-box');
+card.setAttribute('aria-labelledby','cardTitle');
+const cardTop=el('div','card-top'),cardTitle=el('h2'),cardIP=el('div','muted');
+cardTitle.id='cardTitle';
+const cardName=el('div'),cardAvatar=el('span','avatar'),cardClose=action('×',()=>card.close());
+cardName.append(cardTitle,cardIP);cardClose.setAttribute('aria-label','Закрыть карточку');
+cardTop.append(cardAvatar,cardName,cardClose);
+const cardTabs=el('div','card-tabs'),overview=action('Обзор',()=>selectPane(false)),settingsTab=action('Лимиты и срок',()=>selectPane(true));
+cardTabs.append(overview,settingsTab);
+const cardView=el('div'),cardStats=el('div'),cardActions=el('div','card-actions'),cardEdit=el('div'),cardFeedback=el('div','notice');
+cardFeedback.setAttribute('role','status');
+cardView.append(cardStats,cardActions);
+card.append(cardTop,cardTabs,cardView,cardEdit,cardFeedback);
+document.body.append(card);
+const cardStyle=el('style');
+cardStyle.textContent=`
+body:has(.device-card[open]){overflow:hidden}
+dialog.device-card{width:min(500px,94vw);padding:20px;overscroll-behavior:contain;color:#f5f4fc;font-size:14px}
+.device-card [hidden]{display:none!important}
+.device-card button,.device-card a{justify-content:center;align-items:center;min-height:40px;padding:9px 13px;border-radius:12px;font-size:14px;font-weight:550;display:inline-flex}
+.card-top{display:flex;align-items:center;gap:12px}
+.card-top>div{flex:1;min-width:0}
+.device-card .card-top h2{margin:0 0 3px;font-size:20px;overflow-wrap:anywhere}
+.card-top .avatar{width:44px;height:44px;font-size:20px}
+.device-card .card-top button{font-size:23px;background:#282933;width:40px}
+.card-tabs{display:flex;background:#101116;padding:4px;border-radius:14px;margin:18px 0}
+.card-tabs button{flex:1;color:var(--mut);background:none}
+.card-tabs button[aria-pressed=true]{background:#352c50;color:#d4c3ff}
+.card-line,.card-actions{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
+.card-line{margin:12px 0;font-size:13px}
+.card-traffic{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.card-traffic>div{padding:14px;background:#21212d;border:1px solid #ffffff0e;border-radius:15px}
+.card-traffic strong{display:block;font-size:20px;margin:8px 0}
+.card-traffic small{font-size:13px;color:#b9a2ff}
+.card-traffic>div+div small{color:#69dbc4}
+.card-policy{margin:14px 0;padding:12px 0;border-block:1px solid var(--line)}
+.card-policy .usage-info{margin:0}
+.card-actions button,.card-actions a{background:#292936;flex:1 1 43%;text-decoration:none;color:#eee}
+.card-actions .qr{color:#cfbaff;background:#372d51}
+.card-actions .danger{color:#ffaaa9;background:#382329}
+.card-actions button:disabled{opacity:.5;cursor:default}
+.device-card input{margin:0}
+.device-card .notice:not(:empty){margin-top:12px}
+.device-card .controls{justify-content:flex-end}
+#users tr{cursor:pointer}
+#users tr:hover,#users tr:focus-within{background:#a18bff0b}
+#users td:first-child button{background:none;color:#d3c4ff;font-size:inherit;font-weight:600;gap:10px;padding:0;max-width:100%;overflow-wrap:anywhere}
+#users td:first-child button::after{content:'›';font-size:20px;color:#a38bff}
+#users td:last-child{min-width:0;display:table-cell}
+@media(max-width:1250px){#users td:last-child{grid-column:auto;display:block}}
+@media(max-width:450px){dialog.device-card{padding:15px}.card-traffic>div{padding:10px}.card-traffic strong{font-size:16px}.device-card button,.device-card a{font-size:13px;padding:8px}.card-traffic small{font-size:11px}}
+`;
+document.head.append(cardStyle);
+let selectedKey=null,actionSignature='';
+const pendingDevices=new Set();
+function selectedUser(){return latest?.find(u=>u.key===selectedKey)}
+function selectPane(edit){
+  if(edit&&!selectedUser()?.can_limit)return;
+  overview.setAttribute('aria-pressed',String(!edit));
+  settingsTab.setAttribute('aria-pressed',String(edit));
+  cardView.hidden=edit;cardEdit.hidden=!edit;
+  card.scrollTop=0;
+  if(edit&&!cardEdit.children.length)editLimits(selectedUser(),cardEdit);
+}
+function openDevice(user){
+  selectedKey=user.key;actionSignature='';
+  cardFeedback.textContent='';
+  cardEdit.replaceChildren();
+  selectPane(false);
+  syncCard();
+  if(selectedUser())card.showModal();
+}
+card.addEventListener('close',()=>{selectedKey=null;cardEdit.replaceChildren()});
+function cardLine(title,value){
+  const line=el('div','card-line');
+  line.append(el('span','muted',title),typeof value==='string'?el('span','',value):value);
+  return line;
+}
+function syncCard(){
+  if(!selectedKey)return;
+  const u=selectedUser();
+  if(!u){card.close();return}
+  cardTitle.textContent=u.name;cardIP.textContent='VPN IP · '+u.ip;
+  cardAvatar.textContent=u.name[0].toUpperCase();
+  settingsTab.hidden=!u.can_limit;cardTabs.hidden=!u.can_limit;
+  if(!u.can_limit&&!cardEdit.hidden)selectPane(false);
+  const traffic=el('div','card-traffic');
+  for(const [label,total,speed] of [['↑ От клиента',u.from_client,u.from_rate],['↓ К клиенту',u.to_client,u.to_rate]]){
+    const block=el('div');
+    block.append(el('span','muted',label),el('strong','',bytes(total)),el('small','',speed==null?'—':rate(speed)+' Мбит/с'));
+    traffic.append(block);
+  }
+  const status=el('span',u.paused?'pill paused':u.active?'pill':'pill idle',u.paused?'На паузе':u.active?'Недавно активен':'Неактивен');
+  const policy=el('div','card-policy');
+  if(u.limits)policy.append(limitSummary(u));
+  if(!u.limits?.cap)policy.append(el('div','muted','Трафик без ограничений'));
+  if(!u.limits?.expiry)policy.append(el('div','muted','Без ограничения по сроку'));
+  if(u.manageable&&!u.can_limit)policy.append(el('div','usage-info muted','Чтобы изменить доступ, откройте панель с другого устройства.'));
+  cardStats.replaceChildren(cardLine('Состояние',status),
+    cardLine('Последняя связь',u.handshake?new Date(u.handshake*1000).toLocaleString('ru-RU'):u.paused?'Нет данных':'Никогда'),
+    traffic,cardLine('Всего за время наблюдения',bytes(u.from_client+u.to_client)),policy);
+  const canSwitch=deletionAvailable&&u.removable;
+  const canDelete=deletionAvailable&&u.removable;
+  const signature=JSON.stringify([u.key,u.paused,u.config_available,u.limits?.reason,canSwitch,canDelete,pendingDevices.has(u.key)]);
+  if(signature===actionSignature)return;
+  actionSignature=signature;
+  cardActions.replaceChildren();
+  if(u.config_available){
+    const link=el('a','','Скачать .conf');
+    link.href='/api/config?'+new URLSearchParams({key:u.key});
+    cardActions.append(action('QR-код',()=>showQR(u),'qr'),link);
+  }
+  if(canSwitch){
+    const toggle=action(u.paused?'Возобновить':'Пауза',()=>changeDevice(u,u.paused?'resume':'pause'));
+    toggle.disabled=!!u.limits?.reason&&u.paused;
+    cardActions.append(toggle);
+  }
+  if(canDelete)cardActions.append(action('Удалить',()=>changeDevice(u,'delete'),'danger'));
+  if(!cardActions.children.length)cardActions.append(el('span','muted','Управление недоступно'));
+  if(pendingDevices.has(u.key))cardActions.querySelectorAll('button').forEach(b=>b.disabled=true);
+}
+async function changeDevice(u,op){
+  if(pendingDevices.has(u.key))return;
+  if(op==='delete'&&!confirm('Удалить «'+u.name+'» ('+u.ip+')? Старый профиль перестанет работать.'))return;
+  if(op==='pause'&&!confirm('Приостановить VPN для «'+u.name+'»?'))return;
+  pendingDevices.add(u.key);cardFeedback.textContent='';syncCard();
+  try{
+    const token=await fetch('/api/csrf',{cache:'no-store'});
+    if(!token.ok||token.redirected)throw Error('Войдите заново');
+    const {csrf}=await token.json();
+    const body=new URLSearchParams({key:u.key,csrf});
+    const route=op;
+    const response=await fetch('/api/users/'+route,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+    if(response.redirected)throw Error('Войдите заново');
+    if(!response.ok)throw Error(await response.text());
+    const result=await response.json();
+    if(result.ok!==true)throw Error('Изменение не подтверждено');
+    deviceMessage.textContent=result.warning||u.name+' · '+({pause:'доступ приостановлен',resume:'доступ восстановлен',delete:'профиль удалён'})[op];
+    if(selectedKey===u.key){
+      if(op==='delete')card.close();
+      else {cardFeedback.style.color='var(--green)';cardFeedback.textContent=deviceMessage.textContent}
+    }
+  }catch(error){
+    deviceMessage.textContent=error.message;
+    if(selectedKey===u.key){cardFeedback.style.color='';cardFeedback.textContent=error.message}
+  }finally{
+    await refresh();pendingDevices.delete(u.key);syncCard();
+    if(latest)renderUsers(latest);
+  }
+}
 function renderUsers(users){
     const query=document.getElementById('search').value.toLocaleLowerCase(), filter=document.getElementById('filter').value, sort=document.getElementById('sort').value;
     const shown=users.filter(u=>(u.name+' '+u.ip).toLocaleLowerCase().includes(query)&&(filter==='all'||filter===(u.paused?'paused':u.active?'active':'inactive')));
     shown.sort((a,b)=>sort==='traffic'?(b.from_client+b.to_client)-(a.from_client+a.to_client):sort==='handshake'?b.handshake-a.handshake:a.name.localeCompare(b.name,'ru'));
     const tbody=document.getElementById('users'); tbody.replaceChildren();
-    for(const user of shown.slice(0,usersVisible)){const row=document.createElement('tr'); const identity=document.createElement('td');const clientName=document.createElement('span');clientName.textContent=user.name;identity.append(clientName);if(user.limits)identity.append(limitSummary(user));row.append(identity); cell(row,user.ip); cell(row,user.paused?'На паузе':user.active?'Недавно активен':'Неактивен',user.active?'status':'idle'); cell(row,user.handshake?new Date(user.handshake*1000).toLocaleString('ru-RU'):'Никогда'); cell(row,bytes(user.from_client)); cell(row,bytes(user.to_client)); const action=document.createElement('td'); if(user.config_available){const query='?'+new URLSearchParams({key:user.key}), button=document.createElement('button'), download=document.createElement('a');button.textContent='QR-код';button.addEventListener('click',()=>showQR(user));download.textContent=' .conf';download.href='/api/config'+query;download.style.color='#9cbbff';action.append(button,download)}else if(!user.paused) action.textContent='Профиль недоступен';
-      if(deletionAvailable && user.removable) addDeviceActions(action,user);
-      if(user.can_limit)action.append(limitButton(user));row.append(action);tbody.append(row)}
+    for(const user of shown.slice(0,usersVisible)){
+      const row=el('tr'),identity=el('td');
+      const open=action(user.name,()=>openDevice(user));
+      open.setAttribute('aria-haspopup','dialog');
+      identity.append(open);row.append(identity);
+      row.onclick=event=>{if(!event.target.closest('button')&&!window.getSelection()?.toString())openDevice(user)};
+      cell(row,user.ip);
+      cell(row,user.paused?'На паузе':user.active?'Недавно активен':'Неактивен',user.active&&!user.paused?'status':'idle');
+      cell(row,user.handshake?new Date(user.handshake*1000).toLocaleString('ru-RU'):user.paused?'Нет данных':'Никогда');
+      cell(row,bytes(user.from_client));cell(row,bytes(user.to_client));
+      tbody.append(row);
+    }
     if(!shown.length){const row=document.createElement('tr');cell(row,'Нет подходящих клиентов');tbody.append(row)}
     usersCount.textContent=`Показано ${Math.min(shown.length,usersVisible)} из ${shown.length}`;usersMore.hidden=shown.length<=usersVisible;usersCollapse.hidden=usersVisible<=usersPageSize;
 }
@@ -414,7 +543,7 @@ function displayGraph(){
 }
 const rate=n=>(n*8e-6).toLocaleString('ru',{maximumFractionDigits:2});
 function draw(d){
- state=d;checkNew(d.users);
+ state=d;checkNew(d.users);syncCard();
  const speeds=['from_rate','to_rate'].map(k=>d.users.some(u=>u[k]!=null)?rate(d.users.reduce((a,u)=>a+(u[k]||0),0)):'—');
  const vals=[[d.users.filter(u=>u.active&&!u.paused).length,'из '+d.users.length],[speeds[0],'Мбит/с'],[speeds[1],'Мбит/с'],bytes(d.periods.today.from_client+d.periods.today.to_client).split(' ')];
  document.querySelectorAll('.value').forEach((e,i)=>e.replaceChildren(document.createTextNode(vals[i][0]+' '),el('small','',vals[i][1])));
@@ -427,7 +556,7 @@ function draw(d){
  });
  ui('#leaders').replaceChildren();
  for(const u of [...d.users].sort((a,b)=>b.from_client+b.to_client-a.from_client-a.to_client).slice(0,4)){
- const b=action('',()=>{ui('#search').value=u.ip;ui('#filter').value='all';usersVisible=20;renderUsers(latest);go(1)},'entry'),who=el('span','node');who.append(el('span','avatar',u.name[0]),el('strong','',u.name));b.append(who,el('span','mut',u.ip),el('span',u.paused?'pill paused':u.active?'pill':'pill idle',u.paused?'На паузе':u.active?'Активен':'Неактивен'),el('span','','↓ '+bytes(u.from_client)),el('span','','↑ '+bytes(u.to_client)));b.insertAdjacentHTML('beforeend',icon(6,16));ui('#leaders').append(b)
+ const b=action('',()=>openDevice(u),'entry'),who=el('span','node');who.append(el('span','avatar',u.name[0]),el('strong','',u.name));b.append(who,el('span','mut',u.ip),el('span',u.paused?'pill paused':u.active?'pill':'pill idle',u.paused?'На паузе':u.active?'Активен':'Неактивен'),el('span','','↓ '+bytes(u.from_client)),el('span','','↑ '+bytes(u.to_client)));b.insertAdjacentHTML('beforeend',icon(6,16));ui('#leaders').append(b)
  }
  displayGraph()
 }
