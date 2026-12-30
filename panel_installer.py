@@ -1,6 +1,6 @@
 """Experimental private dashboard installation for a newly created cascade.
 
-The default installer does not enable this yet. No passwords are placed in
+No passwords are placed in
 shell scripts, command-line arguments, unit files, logs, or local state.
 """
 import ipaddress
@@ -52,6 +52,7 @@ ExecStart=/usr/bin/python3 {APP}/dashboard.py
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
+PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths={ROOT} /root/awg /etc/amnezia/amneziawg
 
@@ -71,6 +72,11 @@ def install_panel(remote, address, password, enable_create=False, metrics_host=N
 test ! -e /etc/systemd/system/rjjvpn-dashboard.service
 test -d /root/awg
 command -v awg >/dev/null
+if [ {int(enable_create)} = 1 ]; then
+  command -v awg-quick >/dev/null
+  test -r /root/awg/manage_amneziawg.sh
+  test -r /etc/amnezia/amneziawg/awg0.conf
+fi
 command -v qrencode >/dev/null
 ip -4 -o addr show dev awg0 | grep -Fq {shlex.quote('inet '+ip+'/24 ')}
 ! ss -H -lnt 'sport = :8765' | grep -q .
@@ -100,8 +106,15 @@ body=urllib.parse.urlencode({'username':'admin','password':password,'csrf':match
 req=urllib.request.Request(origin+'/login',data=body,headers={'Origin':origin,'Content-Type':'application/x-www-form-urlencoded'})
 response=opener.open(req,timeout=5)
 if response.url.rstrip('/')!=origin or response.status!=200:raise SystemExit('Не удалось подтвердить вход')
+if __MANAGE__:
+ import json
+ status=json.load(opener.open(origin+'/api/manager/status',timeout=5))
+ if not status.get('enabled') or not status.get('can_delete'):raise SystemExit('Управление клиентами недоступно')
+ snapshot=json.load(opener.open(origin+'/api/status',timeout=10))
+ if not any(user.get('manageable') and user.get('config_available') for user in snapshot['users']):
+  raise SystemExit('Панель не смогла сверить клиентские профили с awg0')
 print('Panel login verified')
-'''.replace('__IP__',repr(ip))
+'''.replace('__IP__',repr(ip)).replace('__MANAGE__',repr(bool(enable_create)))
     try:
         remote.upload(password.encode('utf-8'),ROOT+'/bootstrap-password',0o600)
         remote.shell('systemctl daemon-reload\nsystemctl enable --now rjjvpn-dashboard.service\npython3 - <<\'PY\'\n'+check+'\nPY',timeout=60)

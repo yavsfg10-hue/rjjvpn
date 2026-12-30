@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only dashboard; the existing manager remains untouched."""
+"""Private VPN dashboard."""
 import copy
 import importlib.util
 import ipaddress
@@ -198,9 +198,19 @@ def client_configs():
 def client_names():
     return {key: value[0] for key, value in client_configs().items()}
 
+device_manager = None
+mutation_lock = threading.RLock()
+
+
 def snapshot():
     peers = read_peers('awg0')
     names = client_names()
+    managed = {}
+    if device_manager:
+        managed = device_manager.clients({k: v.get('allowed-ips') for k, v in peers.items()})
+        for original, (name, current, _, _) in managed.items():
+            if current != original:
+                peers[original] = peers.pop(current)
     DB.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     now = int(time.time())
     users = []
@@ -229,7 +239,9 @@ def snapshot():
                 delta[0] += dr
                 delta[1] += ds
             elapsed = now - row[4] if row else 0
-            users.append({'name': names.get(key, 'Неизвестный клиент'), 'key': key, 'config_available': key in names, 'ip': ', '.join(value.get('allowed-ips', [])), 'handshake': handshake, 'active': bool(handshake and 0 <= now-handshake <= 180), 'from_client': total_received, 'to_client': total_sent, 'from_rate': dr / elapsed if elapsed > 0 else None, 'to_rate': ds / elapsed if elapsed > 0 else None})
+            manageable = key in managed and names.get(key) == managed[key][0]
+            paused = key in managed and key != managed[key][1]
+            users.append({'manageable': manageable, 'paused': paused, 'name': names.get(key, 'Неизвестный клиент'), 'key': key, 'config_available': key in names and not paused, 'ip': ', '.join(value.get('allowed-ips', [])), 'handshake': handshake, 'active': not paused and bool(handshake and 0 <= now-handshake <= 180), 'from_client': total_received, 'to_client': total_sent, 'from_rate': dr / elapsed if elapsed > 0 else None, 'to_rate': ds / elapsed if elapsed > 0 else None})
         periods, first_sample, speed_history = traffic_report(db, now, delta)
     last, uplink_state = uplink_status(now)
     def link_up(name):
@@ -299,10 +311,9 @@ def cached_status():
             raise ValueError('stale statistics')
         return copy.deepcopy(_status_value)
 
-def collect_forever():
+def update_status():
     global _status_value, _status_time
-    while True:
-        started = time.monotonic()
+    with mutation_lock:
         try:
             value = snapshot()
             with _status_lock:
@@ -310,6 +321,12 @@ def collect_forever():
                 _status_ready.set()
         except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, KeyError, TypeError) as err:
             print('statistics collection failed:', type(err).__name__, flush=True)
+
+
+def collect_forever():
+    while True:
+        started = time.monotonic()
+        update_status()
         while time.monotonic()-started < (8 if time.monotonic()-_last_view < 18 else 30):
             time.sleep(1)
         time.sleep(0.1)
@@ -366,9 +383,9 @@ class Handler(legacy.Handler):
         if path == '/api/status':
             try:
                 data=cached_status()
-                deleter=getattr(self.server,'delete_manager',None)
                 for user in data['users']:
-                    user['removable']=bool(deleter is not None and deleter.can_delete(user['key']))
+                    user['removable'] = bool(user.get('manageable') and
+                                             user['ip'].split('/')[0] != self.client_address[0])
                 manager=getattr(self.server,'manager',None)
                 if manager is not None and hasattr(manager,'registry'):
                     for user in data['users']:
@@ -551,7 +568,6 @@ if __name__ == '__main__':
     initialize_auth()
     from staff_store import StaffStore
     StaffStore(DB).initialize()
-    threading.Thread(target=collect_forever, daemon=True).start()
     threading.Thread(target=fi_metrics.run, daemon=True).start()
     import sys
     sys.modules['dashboard'] = sys.modules['__main__']
@@ -559,5 +575,6 @@ if __name__ == '__main__':
     server = ThreadingHTTPServer((bind, port), ManagerHandler)
     if os.environ.get('RJJV_ENABLE_CREATE') == '1':
         from upstream_manager import UpstreamManager
-        server.create_manager = UpstreamManager(CLIENT_DIR, os.environ['RJJV_VPN_CIDR'], VPN_IP)
+        device_manager = server.create_manager = UpstreamManager(CLIENT_DIR, os.environ['RJJV_VPN_CIDR'], VPN_IP)
+    threading.Thread(target=collect_forever, daemon=True).start()
     server.serve_forever()

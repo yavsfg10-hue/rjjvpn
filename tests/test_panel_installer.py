@@ -26,6 +26,17 @@ class PanelInstallerTest(unittest.TestCase):
         for value in ('8.8.8.8/24','192.168.1.1/16','127.0.0.1/24'):
             with self.subTest(value=value),self.assertRaises(ValueError):panel_settings(value)
 
+    def test_management_probe_requires_a_matching_profile(self):
+        remote = FakeRemote()
+        install_panel(remote, '172.16.17.1/24', 'test-only-Password-123', enable_create=True)
+        self.assertIn('RJJV_ENABLE_CREATE=1',
+                      next(data.decode() for path,data,_ in remote.uploads if path.endswith('.service')))
+        script = next(script for script in remote.scripts if 'systemctl enable --now' in script)
+        probe = script.split("<<'PY'\n")[1].rsplit('\nPY', 1)[0]
+        compile(probe, '<panel-check>', 'exec')
+        self.assertIn('/api/manager/status', probe)
+        self.assertIn("user.get('manageable')", probe)
+
     def test_password_only_sent_as_protected_file_and_not_in_commands(self):
         remote=FakeRemote();password='test-only-Password-123'
         self.assertEqual(install_panel(remote,'10.61.17.1/24',password),'http://10.61.17.1:8765')

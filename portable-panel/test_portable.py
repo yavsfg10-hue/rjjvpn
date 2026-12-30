@@ -67,7 +67,7 @@ class PortablePanelTest(unittest.TestCase):
             with patch.object(dashboard.legacy,'PORT',server.server_port),patch.object(ManagerHandler,'guard',return_value=True),patch.object(dashboard.subprocess,'run') as command:
                 connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
                 try:
-                    for path in ('/api/users/create','/api/users/delete'):
+                    for path in ('/api/users/create','/api/users/delete','/api/users/pause','/api/users/resume'):
                         connection.request('POST',path,'');response=connection.getresponse();response.read();self.assertEqual(response.status,405)
                     connection.request('GET','/api/manager/status');response=connection.getresponse();data=response.read()
                     self.assertEqual(response.status,200);self.assertIn(b'"enabled": false',data);self.assertIn(b'"can_delete": false',data)
@@ -92,6 +92,18 @@ class PortablePanelTest(unittest.TestCase):
                     connection.request('POST','/api/users/create',urlencode({'name':'phone','csrf':dashboard.legacy.CSRF}),headers)
                     response=connection.getresponse();data=response.read();self.assertEqual(response.status,201)
                     self.assertIn(b'172.16.17.4',data);server.create_manager.create.assert_called_once_with('phone')
+                    for op in ('pause', 'resume', 'delete'):
+                        endpoint = '/api/users/' + op
+                        server.create_manager.change.reset_mock()
+                        connection.request('POST', endpoint, urlencode({'key':'test','csrf':'bad'}), headers)
+                        response=connection.getresponse();response.read();self.assertEqual(response.status,403)
+                        server.create_manager.change.assert_not_called()
+                        with patch('manager_bridge.StaffStore') as staff:
+                            connection.request('POST', endpoint, urlencode({'key':'test','csrf':dashboard.legacy.CSRF}), headers)
+                            response=connection.getresponse();response.read();self.assertEqual(response.status,200)
+                            server.create_manager.change.assert_called_once_with(op, 'test', '127.0.0.1')
+                            if op == 'delete':
+                                staff.return_value.assign.assert_called_once_with('test','')
                 finally:connection.close()
         finally:server.shutdown();server.server_close();thread.join()
 

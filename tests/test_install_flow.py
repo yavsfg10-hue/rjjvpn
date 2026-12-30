@@ -35,6 +35,7 @@ class FlowTest(unittest.TestCase):
             self.assertEqual(routing.call_args.args[-2:],('172.16.61.2','172.16.61.1'))
             self.assertEqual(monitoring.call_args.args[-2:],('172.16.61.2','172.16.61.1'))
             panel.assert_called_once()
+            self.assertTrue(panel.call_args.kwargs['enable_create'])
             exit_boot.assert_called_once()
             self.assertEqual(exit_boot.call_args.args[-1], '172.16.61.0/24')
 
