@@ -206,19 +206,114 @@ function addDeviceActions(container,user){
         if(latest)renderUsers(latest);
       }
     });
-    button.disabled=changing.has(user.key);
+    button.disabled=changing.has(user.key)||(op==='resume'&&!!user.limits?.reason);
     controls.append(button);
   }
   container.append(controls);
+}
+const limitBox=el('dialog','limit-box');
+const limitCss=el('style');
+limitCss.textContent=`
+.limit-box{width:min(420px,94vw);max-height:90dvh;padding:20px;border:1px solid #393951;background:#17171f;color:#f1f1fa;border-radius:20px}
+.limit-box::backdrop{background:#05050bc9}
+.limit-box label{display:grid;gap:7px;margin:15px 0;font-size:14px}
+.limit-box input,.limit-box select{width:100%;min-width:0;box-sizing:border-box;color-scheme:dark}
+.limit-box .check{display:flex;align-items:center}
+.limit-box .check input{width:18px;height:18px}
+.limit-box .muted,.usage-info{font-size:13px;line-height:1.55}
+.limit-box h2{overflow-wrap:anywhere}
+.usage-info{margin-top:7px;white-space:normal;min-width:135px}
+.usage-info progress{display:block;width:100%;height:6px;accent-color:#aa92ff;margin:5px 0}
+.limit-box .controls{display:flex;flex-wrap:wrap;gap:8px}
+.limit-box .notice{color:#ffb08d}
+`;
+document.head.append(limitCss);
+document.body.append(limitBox);
+const localDate=ts=>new Date(ts*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+function limitSummary(user){
+  const info=user.limits||{}, block=el('div','usage-info muted');
+  if(info.cap){
+    const progress=el('progress');
+    progress.max=info.cap;
+    progress.value=info.used;
+    progress.setAttribute('aria-label','Расход трафика');
+    block.append(el('div','',(info.used/1e9).toLocaleString('ru-RU',{maximumFractionDigits:3})+' / '+(info.cap/1e9)+' ГБ'+(info.monthly?' в месяц':'')),progress);
+  }
+  if(info.expiry)block.append(el('div','','До '+localDate(info.expiry)));
+  if(info.reason)block.append(el('span','pill paused',info.reason==='expired'?'Срок истёк':'Лимит исчерпан'));
+  if(info.failed)block.append(el('div','notice','Не удалось изменить доступ. Повторяем попытку.'));
+  return block;
+}
+function editLimits(user){
+  const info=user.limits||{}, form=el('form'), cap=el('input'), cycle=el('select'), expiry=el('input'), reset=el('input');
+  const message=el('div','notice'), buttons=el('div','controls');
+  message.setAttribute('role','status');
+  cap.type='number';cap.min='0.001';cap.max='1000000';cap.step='0.001';cap.inputMode='decimal';
+  cap.placeholder='Без ограничений';cap.value=info.cap?info.cap/1e9:'';
+  cycle.add(new Option('Разовый','0'));cycle.add(new Option('Каждый месяц','1'));
+  cycle.value=info.monthly?'1':'0';
+  expiry.type='datetime-local';expiry.max='2099-12-31T23:59';
+  if(info.expiry){
+    const date=new Date(info.expiry*1000);
+    expiry.value=new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+  reset.type='checkbox';
+  function field(title,input){
+    const label=el('label','',title);
+    label.append(input);form.append(label);
+  }
+  field('Трафик, ГБ',cap);field('Период',cycle);
+  const note=el('div','muted');
+  form.append(note);
+  function hint(){
+    cycle.disabled=!cap.value;
+    note.textContent='Приём и передача вместе. 1 ГБ = 1 000 МБ.'+(cycle.value==='1'&&cap.value?' Сброс 1-го числа в 00:00 UTC.':'');
+  }
+  cap.oninput=cycle.onchange=hint;hint();
+  if(info.cap){
+    const label=el('label','check');label.append(reset,'Начать отсчёт заново');form.append(label);
+  }
+  field('Доступ до · местное время',expiry);
+  form.append(el('p','muted','Пустые поля снимают ограничения. При превышении доступ приостанавливается. После продления автоматическая пауза снимается.'));
+  const save=el('button','primary','Сохранить');save.type='submit';
+  buttons.append(save,action('Отмена',()=>limitBox.close()));
+  form.append(message,buttons);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const amount=Math.round(Number(cap.value)*1e9);
+    const end=expiry.value?Math.floor(new Date(expiry.value).getTime()/1000):0;
+    if(end&&end!==info.expiry&&end<=Date.now()/1000){message.textContent='Выберите дату в будущем';return}
+    if(amount&&!reset.checked&&amount<=info.used&&!confirm('Лимит уже исчерпан. Приостановить доступ?'))return;
+    save.disabled=true;
+    try{
+      const token=await fetch('/api/csrf',{cache:'no-store'});
+      if(!token.ok||token.redirected)throw Error('Войдите заново');
+      const {csrf}=await token.json();
+      const body=new URLSearchParams({csrf,key:user.key,cap:amount,monthly:cycle.value,expiry:end,reset:reset.checked?'1':'0'});
+      const response=await fetch('/api/users/limits',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+      if(response.redirected)throw Error('Войдите заново');
+      if(!response.ok)throw Error(await response.text());
+      if(!(await response.json()).ok)throw Error('Сохранение не подтверждено');
+      limitBox.close();
+      deviceMessage.textContent=user.name+' · Ограничения обновлены';
+      await refresh();if(latest)renderUsers(latest);
+    }catch(error){message.textContent=error.message}
+    finally{save.disabled=false}
+  };
+  limitBox.replaceChildren(el('h2','','Ограничения · '+user.name),limitSummary(user),form);
+  limitBox.showModal();
+}
+function limitButton(user){
+  return action('Лимиты и срок',()=>editLimits(latest?.find(u=>u.key===user.key)||user));
 }
 function renderUsers(users){
     const query=document.getElementById('search').value.toLocaleLowerCase(), filter=document.getElementById('filter').value, sort=document.getElementById('sort').value;
     const shown=users.filter(u=>(u.name+' '+u.ip).toLocaleLowerCase().includes(query)&&(filter==='all'||filter===(u.paused?'paused':u.active?'active':'inactive')));
     shown.sort((a,b)=>sort==='traffic'?(b.from_client+b.to_client)-(a.from_client+a.to_client):sort==='handshake'?b.handshake-a.handshake:a.name.localeCompare(b.name,'ru'));
     const tbody=document.getElementById('users'); tbody.replaceChildren();
-    for(const user of shown.slice(0,usersVisible)){const row=document.createElement('tr'); const identity=document.createElement('td');const clientName=document.createElement('span');clientName.textContent=user.name;identity.append(clientName);row.append(identity); cell(row,user.ip); cell(row,user.paused?'На паузе':user.active?'Недавно активен':'Неактивен',user.active?'status':'idle'); cell(row,user.handshake?new Date(user.handshake*1000).toLocaleString('ru-RU'):'Никогда'); cell(row,bytes(user.from_client)); cell(row,bytes(user.to_client)); const action=document.createElement('td'); if(user.config_available){const query='?'+new URLSearchParams({key:user.key}), button=document.createElement('button'), download=document.createElement('a');button.textContent='QR-код';button.addEventListener('click',()=>showQR(user));download.textContent=' .conf';download.href='/api/config'+query;download.style.color='#9cbbff';action.append(button,download)}else if(!user.paused) action.textContent='Профиль недоступен';
+    for(const user of shown.slice(0,usersVisible)){const row=document.createElement('tr'); const identity=document.createElement('td');const clientName=document.createElement('span');clientName.textContent=user.name;identity.append(clientName);if(user.limits)identity.append(limitSummary(user));row.append(identity); cell(row,user.ip); cell(row,user.paused?'На паузе':user.active?'Недавно активен':'Неактивен',user.active?'status':'idle'); cell(row,user.handshake?new Date(user.handshake*1000).toLocaleString('ru-RU'):'Никогда'); cell(row,bytes(user.from_client)); cell(row,bytes(user.to_client)); const action=document.createElement('td'); if(user.config_available){const query='?'+new URLSearchParams({key:user.key}), button=document.createElement('button'), download=document.createElement('a');button.textContent='QR-код';button.addEventListener('click',()=>showQR(user));download.textContent=' .conf';download.href='/api/config'+query;download.style.color='#9cbbff';action.append(button,download)}else if(!user.paused) action.textContent='Профиль недоступен';
       if(deletionAvailable && user.removable) addDeviceActions(action,user);
-      row.append(action);tbody.append(row)}
+      if(user.can_limit)action.append(limitButton(user));row.append(action);tbody.append(row)}
     if(!shown.length){const row=document.createElement('tr');cell(row,'Нет подходящих клиентов');tbody.append(row)}
     usersCount.textContent=`Показано ${Math.min(shown.length,usersVisible)} из ${shown.length}`;usersMore.hidden=shown.length<=usersVisible;usersCollapse.hidden=usersVisible<=usersPageSize;
 }
@@ -295,7 +390,7 @@ function showQR(u){
 function checkNew(users){
  if(!pendingQR)return;
  const u=users.find(x=>x.config_available&&x.ip.split('/')[0]===pendingQR.ip&&x.name===pendingQR.name);
- if(u){pendingQR.message.replaceChildren(document.createTextNode('Клиент создан · '+u.ip+' '),action('Открыть QR-код',()=>showQR(u),'primary'));pendingQR=null}
+ if(u){pendingQR.message.replaceChildren(document.createTextNode('Клиент создан · '+u.ip+' '),action('Открыть QR-код',()=>showQR(u),'primary'));if(u.can_limit)pendingQR.message.append(limitButton(u));pendingQR=null}
 }
 function displayGraph(){
  if(!state)return;

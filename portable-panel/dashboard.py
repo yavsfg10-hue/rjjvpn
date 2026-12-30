@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Private VPN dashboard."""
 import copy
+import device_limits
 import importlib.util
 import ipaddress
 import re
@@ -316,6 +317,8 @@ def update_status():
     with mutation_lock:
         try:
             value = snapshot()
+            if device_manager:
+                device_limits.check(DB,value,lambda key,op: device_manager.change(op,key,None),int(time.time()))
             with _status_lock:
                 _status_value, _status_time = value, time.monotonic()
                 _status_ready.set()
@@ -384,6 +387,9 @@ class Handler(legacy.Handler):
             try:
                 data=cached_status()
                 for user in data['users']:
+                    user['can_limit'] = bool(user.get('manageable') and
+                                             user['ip'].split('/')[0] != self.client_address[0] and
+                                             data.get('pause_state','ok') == 'ok')
                     user['removable'] = bool(user.get('manageable') and
                                              user['ip'].split('/')[0] != self.client_address[0])
                 manager=getattr(self.server,'manager',None)
@@ -568,11 +574,12 @@ if __name__ == '__main__':
     initialize_auth()
     from staff_store import StaffStore
     StaffStore(DB).initialize()
+    device_limits.initialize(DB)
     threading.Thread(target=fi_metrics.run, daemon=True).start()
     import sys
     sys.modules['dashboard'] = sys.modules['__main__']
     from manager_bridge import ManagerHandler
-    server = ThreadingHTTPServer((bind, port), ManagerHandler)
+    server = ThreadingHTTPServer((bind, port), device_limits.handler(ManagerHandler, sys.modules['dashboard']))
     if os.environ.get('RJJV_ENABLE_CREATE') == '1':
         from upstream_manager import UpstreamManager
         device_manager = server.create_manager = UpstreamManager(CLIENT_DIR, os.environ['RJJV_VPN_CIDR'], VPN_IP)
